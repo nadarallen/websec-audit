@@ -1,0 +1,19 @@
+# Rust build output
+/target
+**/*.rs.bk
+*.pdb
+
+# Scan output written while testing locally
+*.sarif
+/out/
+
+# Environment and secrets: never commit
+.env
+.env.*
+!.env.example
+
+# Editors and OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
