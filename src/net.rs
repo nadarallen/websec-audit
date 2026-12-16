@@ -65,7 +65,7 @@ fn map_cert_error(err: &CertificateError) -> CertError {
 }
 
 /// Classifies an I/O error from a TLS handshake into incompatibility, certificate error, or network error.
-pub(crate) fn classify_tls_error(e: &io::Error) -> TlsErrorClass {
+pub(crate) fn classify_tls_error(e: &io::Error, timeout: Duration) -> TlsErrorClass {
     if let Some(tls_err) = e
         .get_ref()
         .and_then(|err| err.downcast_ref::<RustlsError>())
@@ -93,7 +93,7 @@ pub(crate) fn classify_tls_error(e: &io::Error) -> TlsErrorClass {
     }
 
     if e.kind() == ErrorKind::TimedOut {
-        TlsErrorClass::Network(ScanError::Timeout(Duration::ZERO))
+        TlsErrorClass::Network(ScanError::Timeout(timeout))
     } else {
         TlsErrorClass::Network(ScanError::Connect(e.to_string()))
     }
@@ -267,18 +267,32 @@ async fn handshake_once(
     server_name: ServerName<'static>,
     config: ClientConfig,
     verify_error: Option<CertError>,
+    timeout: Duration,
 ) -> Result<TlsOutcome, TlsErrorClass> {
-    let stream = TcpStream::connect(addrs)
-        .await
-        .map_err(|e| TlsErrorClass::Network(ScanError::Connect(e.to_string())))?;
+    let stream = TcpStream::connect(addrs).await.map_err(|e| {
+        if e.kind() == ErrorKind::TimedOut {
+            TlsErrorClass::Network(ScanError::Timeout(timeout))
+        } else {
+            TlsErrorClass::Network(ScanError::Connect(e.to_string()))
+        }
+    })?;
     let connector = TlsConnector::from(Arc::new(config));
     let tls_stream = connector
         .connect(server_name, stream)
         .await
-        .map_err(|e| classify_tls_error(&e))?;
+        .map_err(|e| classify_tls_error(&e, timeout))?;
 
     let (_io, conn) = tls_stream.get_ref();
     extract_tls_info(conn, verify_error).map_err(TlsErrorClass::Network)
+}
+
+fn with_ip_sni_note(outcome: TlsOutcome, enable_sni: bool) -> TlsOutcome {
+    match outcome {
+        TlsOutcome::Incompatible(reason) if !enable_sni => {
+            TlsOutcome::Incompatible(format!("{reason} (no SNI sent; IP target)"))
+        }
+        other => other,
+    }
 }
 
 /// Probes a TLS server, verifying against `webpki-roots` and reading leaf certificate dates.
@@ -294,17 +308,23 @@ pub async fn probe_tls(host: &str, port: u16, timeout: Duration) -> Result<TlsOu
         let addrs = resolve_addrs(&clean_host, ip, port).await?;
         let strict_cfg = build_strict_config(enable_sni)?;
 
-        match handshake_once(&addrs, server_name.clone(), strict_cfg, None).await {
-            Ok(outcome) => Ok(outcome),
-            Err(TlsErrorClass::Incompatible(reason)) => Ok(TlsOutcome::Incompatible(reason)),
+        match handshake_once(&addrs, server_name.clone(), strict_cfg, None, timeout).await {
+            Ok(outcome) => Ok(with_ip_sni_note(outcome, enable_sni)),
+            Err(TlsErrorClass::Incompatible(reason)) => Ok(with_ip_sni_note(
+                TlsOutcome::Incompatible(reason),
+                enable_sni,
+            )),
             Err(TlsErrorClass::Network(scan_err)) => Err(scan_err),
             Err(TlsErrorClass::Cert(cert_err)) => {
                 let unverified_cfg = build_unverified_config(enable_sni)?;
-                match handshake_once(&addrs, server_name, unverified_cfg, Some(cert_err)).await {
-                    Ok(outcome) => Ok(outcome),
-                    Err(TlsErrorClass::Incompatible(reason)) => {
-                        Ok(TlsOutcome::Incompatible(reason))
-                    }
+                match handshake_once(&addrs, server_name, unverified_cfg, Some(cert_err), timeout)
+                    .await
+                {
+                    Ok(outcome) => Ok(with_ip_sni_note(outcome, enable_sni)),
+                    Err(TlsErrorClass::Incompatible(reason)) => Ok(with_ip_sni_note(
+                        TlsOutcome::Incompatible(reason),
+                        enable_sni,
+                    )),
                     Err(TlsErrorClass::Network(scan_err)) => Err(scan_err),
                     Err(TlsErrorClass::Cert(other)) => Err(ScanError::Connect(format!(
                         "unexpected certificate error during unverified retry: {other:?}"
@@ -513,6 +533,8 @@ mod tests {
     use super::*;
     use rustls::PeerIncompatible;
 
+    const TEST_TIMEOUT: Duration = Duration::from_secs(5);
+
     #[test]
     fn classify_peer_incompatible_is_incompatible() {
         let err = io::Error::new(
@@ -520,7 +542,7 @@ mod tests {
             RustlsError::PeerIncompatible(PeerIncompatible::Tls12NotOfferedOrEnabled),
         );
         assert!(matches!(
-            classify_tls_error(&err),
+            classify_tls_error(&err, TEST_TIMEOUT),
             TlsErrorClass::Incompatible(_)
         ));
     }
@@ -532,7 +554,7 @@ mod tests {
             RustlsError::AlertReceived(AlertDescription::ProtocolVersion),
         );
         assert!(matches!(
-            classify_tls_error(&err),
+            classify_tls_error(&err, TEST_TIMEOUT),
             TlsErrorClass::Incompatible(_)
         ));
     }
@@ -544,7 +566,7 @@ mod tests {
             RustlsError::AlertReceived(AlertDescription::HandshakeFailure),
         );
         assert!(matches!(
-            classify_tls_error(&err),
+            classify_tls_error(&err, TEST_TIMEOUT),
             TlsErrorClass::Incompatible(_)
         ));
     }
@@ -556,7 +578,7 @@ mod tests {
             RustlsError::InvalidCertificate(CertificateError::Expired),
         );
         assert!(matches!(
-            classify_tls_error(&err),
+            classify_tls_error(&err, TEST_TIMEOUT),
             TlsErrorClass::Cert(CertError::Expired)
         ));
     }
@@ -568,7 +590,7 @@ mod tests {
             RustlsError::InvalidCertificate(CertificateError::UnknownIssuer),
         );
         assert!(matches!(
-            classify_tls_error(&err),
+            classify_tls_error(&err, TEST_TIMEOUT),
             TlsErrorClass::Cert(CertError::UnknownIssuer)
         ));
     }
@@ -577,17 +599,18 @@ mod tests {
     fn classify_io_error_is_scan_error() {
         let err = io::Error::new(ErrorKind::ConnectionRefused, "connection refused");
         assert!(matches!(
-            classify_tls_error(&err),
+            classify_tls_error(&err, TEST_TIMEOUT),
             TlsErrorClass::Network(ScanError::Connect(_))
         ));
     }
 
     #[test]
     fn classify_timeout_is_scan_error() {
+        let timeout = Duration::from_secs(7);
         let err = io::Error::new(ErrorKind::TimedOut, "timed out");
         assert!(matches!(
-            classify_tls_error(&err),
-            TlsErrorClass::Network(ScanError::Timeout(_))
+            classify_tls_error(&err, timeout),
+            TlsErrorClass::Network(ScanError::Timeout(d)) if d == timeout
         ));
     }
 }
