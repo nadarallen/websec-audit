@@ -1,5 +1,11 @@
 //! Core data model: severities, rules, findings, responses, reports, and sanitization.
 
+use std::fmt;
+use std::str::FromStr;
+
+use serde::{Deserialize, Serialize};
+use url::Url;
+
 const MAX_SANITIZED_CHARS: usize = 300;
 
 fn is_disallowed(ch: char) -> bool {
@@ -27,9 +33,272 @@ pub fn sanitize(s: &str) -> String {
     out
 }
 
+/// Severity level of a finding or rule, ordered from least to most severe.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Serialize,
+    Deserialize,
+    clap::ValueEnum,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum Severity {
+    /// Informational observation.
+    Info,
+    /// Low-severity issue.
+    Low,
+    /// Medium-severity issue.
+    Medium,
+    /// High-severity issue.
+    High,
+    /// Critical-severity issue.
+    Critical,
+}
+
+impl Severity {
+    /// Returns the lowercase canonical string representation of this severity.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Info => "info",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::Critical => "critical",
+        }
+    }
+
+    /// Maps this severity to a SARIF 2.1.0 result level.
+    pub const fn sarif_level(self) -> &'static str {
+        match self {
+            Self::Info => "note",
+            Self::Low | Self::Medium => "warning",
+            Self::High | Self::Critical => "error",
+        }
+    }
+
+    /// Maps this severity to a GitHub code-scanning `security-severity` score string.
+    pub const fn security_score(self) -> &'static str {
+        match self {
+            Self::Info => "0.1",
+            Self::Low => "3.0",
+            Self::Medium => "5.5",
+            Self::High => "7.5",
+            Self::Critical => "9.5",
+        }
+    }
+}
+
+impl fmt::Display for Severity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Error returned when parsing a [`Severity`] from a string fails.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParseSeverityError(String);
+
+impl fmt::Display for ParseSeverityError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "invalid severity '{}': expected info, low, medium, high, or critical",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for ParseSeverityError {}
+
+impl FromStr for Severity {
+    type Err = ParseSeverityError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let trimmed = s.trim();
+        if trimmed.eq_ignore_ascii_case("info") {
+            Ok(Self::Info)
+        } else if trimmed.eq_ignore_ascii_case("low") {
+            Ok(Self::Low)
+        } else if trimmed.eq_ignore_ascii_case("medium") {
+            Ok(Self::Medium)
+        } else if trimmed.eq_ignore_ascii_case("high") {
+            Ok(Self::High)
+        } else if trimmed.eq_ignore_ascii_case("critical") {
+            Ok(Self::Critical)
+        } else {
+            Err(ParseSeverityError(sanitize(trimmed)))
+        }
+    }
+}
+
+/// Static definition of an audit rule in the catalogue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rule {
+    /// Stable rule identifier (for example `"WSA-HSTS-001"`).
+    pub id: &'static str,
+    /// Short human-readable title.
+    pub title: &'static str,
+    /// Default severity when this rule triggers.
+    pub severity: Severity,
+    /// Documentation or specification URL (`https://`).
+    pub reference: &'static str,
+    /// Concise remediation guidance.
+    pub fix: &'static str,
+}
+
+impl Rule {
+    /// Builds a [`Finding`] from this rule, sanitizing `detail`.
+    pub fn finding(&'static self, detail: impl AsRef<str>) -> Finding {
+        Finding::new(self, detail)
+    }
+}
+
+/// A single security finding emitted for a scanned target.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Finding {
+    /// Identifier of the rule that produced this finding.
+    pub rule_id: &'static str,
+    /// Effective severity of this finding (may override the rule default).
+    pub severity: Severity,
+    /// Short human-readable title copied from the rule.
+    pub title: &'static str,
+    /// Sanitized explanation of the observed issue.
+    pub detail: String,
+    /// Documentation or specification URL copied from the rule.
+    pub reference: &'static str,
+    /// Concise remediation guidance copied from the rule.
+    pub fix: &'static str,
+    /// Stable per-target deduplication key (cookie name, header name, or empty).
+    #[serde(skip)]
+    pub key: String,
+}
+
+impl Finding {
+    /// Creates a new finding from a rule and detail string, sanitizing `detail`.
+    pub fn new(rule: &'static Rule, detail: impl AsRef<str>) -> Self {
+        Self {
+            rule_id: rule.id,
+            severity: rule.severity,
+            title: rule.title,
+            detail: sanitize(detail.as_ref()),
+            reference: rule.reference,
+            fix: rule.fix,
+            key: String::new(),
+        }
+    }
+
+    /// Returns this finding with its severity overridden.
+    pub fn with_severity(mut self, s: Severity) -> Self {
+        self.severity = s;
+        self
+    }
+
+    /// Returns this finding with its deduplication key set and sanitized.
+    pub fn with_key(mut self, key: impl AsRef<str>) -> Self {
+        self.key = sanitize(key.as_ref());
+        self
+    }
+}
+
+/// Metadata from a single HTTP response hop, without body bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResponseData {
+    /// Final or hop URL of this response.
+    pub url: Url,
+    /// HTTP status code.
+    pub status: u16,
+    /// Response headers with lower-cased names, preserving order and duplicates.
+    pub headers: Vec<(String, String)>,
+}
+
+impl ResponseData {
+    /// Creates a `ResponseData`, normalizing all header names to lowercase.
+    pub fn new(url: Url, status: u16, headers: Vec<(String, String)>) -> Self {
+        let headers = headers
+            .into_iter()
+            .map(|(name, value)| (name.to_ascii_lowercase(), value))
+            .collect();
+        Self {
+            url,
+            status,
+            headers,
+        }
+    }
+
+    /// Returns the first header value matching `name` (case-insensitive).
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+
+    /// Yields all header values matching `name` (case-insensitive) in order.
+    pub fn header_all<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a str> {
+        self.headers
+            .iter()
+            .filter(move |(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+
+    /// Returns `true` if this response URL uses the `https` scheme.
+    pub fn is_https(&self) -> bool {
+        self.url.scheme().eq_ignore_ascii_case("https")
+    }
+}
+
+/// Complete audit outcome for a single target.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TargetReport {
+    /// Target input string as requested.
+    pub target: String,
+    /// Final URL reached after redirects, if HTTP fetch succeeded.
+    pub final_url: Option<String>,
+    /// Deduplicated, sorted findings for this target.
+    pub findings: Vec<Finding>,
+    /// Sanitized error message when the target could not be scanned.
+    pub error: Option<String>,
+}
+
+impl TargetReport {
+    /// Returns the highest severity among all findings in this report, if any.
+    pub fn max_severity(&self) -> Option<Severity> {
+        self.findings.iter().map(|f| f.severity).max()
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod test_util {
+    use super::ResponseData;
+    use url::Url;
+
+    pub(crate) fn resp(headers: &[(&str, &str)]) -> ResponseData {
+        let url = Url::parse("https://t.test/").expect("valid constant test URL");
+        let headers = headers
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+            .collect();
+        ResponseData::new(url, 200, headers)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    static TEST_RULE: Rule = Rule {
+        id: "WSA-TEST-001",
+        title: "Test rule",
+        severity: Severity::Medium,
+        reference: "https://example.com/ref",
+        fix: "Fix it.",
+    };
 
     #[test]
     fn sanitize_plain_ascii_unchanged() {
@@ -98,5 +367,114 @@ mod tests {
         let out_over = sanitize(&over_by_one);
         assert_eq!(out_over.chars().count(), 301);
         assert!(out_over.ends_with('…'));
+    }
+
+    #[test]
+    fn severity_ordering() {
+        assert!(Severity::Info < Severity::Low);
+        assert!(Severity::Low < Severity::Medium);
+        assert!(Severity::Medium < Severity::High);
+        assert!(Severity::High < Severity::Critical);
+    }
+
+    #[test]
+    fn severity_from_str_case_insensitive() {
+        assert_eq!("info".parse::<Severity>(), Ok(Severity::Info));
+        assert_eq!("Low".parse::<Severity>(), Ok(Severity::Low));
+        assert_eq!("medium".parse::<Severity>(), Ok(Severity::Medium));
+        assert_eq!("HIGH".parse::<Severity>(), Ok(Severity::High));
+        assert_eq!("Critical".parse::<Severity>(), Ok(Severity::Critical));
+        assert!("bogus".parse::<Severity>().is_err());
+    }
+
+    #[test]
+    fn sarif_level_mapping() {
+        assert_eq!(Severity::Info.sarif_level(), "note");
+        assert_eq!(Severity::Low.sarif_level(), "warning");
+        assert_eq!(Severity::Medium.sarif_level(), "warning");
+        assert_eq!(Severity::High.sarif_level(), "error");
+        assert_eq!(Severity::Critical.sarif_level(), "error");
+    }
+
+    #[test]
+    fn info_security_score_is_0_1() {
+        assert_eq!(Severity::Info.security_score(), "0.1");
+        assert_eq!(Severity::Low.security_score(), "3.0");
+        assert_eq!(Severity::Medium.security_score(), "5.5");
+        assert_eq!(Severity::High.security_score(), "7.5");
+        assert_eq!(Severity::Critical.security_score(), "9.5");
+    }
+
+    #[test]
+    fn finding_detail_is_sanitized() {
+        let finding = TEST_RULE.finding("a\x1bb");
+        assert!(!finding.detail.contains('\x1b'));
+        assert_eq!(finding.detail, "a\u{FFFD}b");
+    }
+
+    #[test]
+    fn finding_key_is_sanitized() {
+        let finding = TEST_RULE.finding("ok").with_key("hdr\u{9b}name\x07");
+        assert!(!finding.key.contains('\u{9b}'));
+        assert!(!finding.key.contains('\x07'));
+        assert_eq!(finding.key, "hdr\u{FFFD}name\u{FFFD}");
+    }
+
+    #[test]
+    fn header_lookup_case_insensitive() {
+        let r = test_util::resp(&[("Content-Type", "text/html")]);
+        assert_eq!(r.header("content-type"), Some("text/html"));
+        assert_eq!(r.header("CONTENT-TYPE"), Some("text/html"));
+        assert_eq!(r.header("x-missing"), None);
+        assert!(r.is_https());
+    }
+
+    #[test]
+    fn header_all_preserves_order_and_duplicates() {
+        let r = test_util::resp(&[
+            ("Set-Cookie", "a=1; Secure"),
+            ("X-Other", "ignored"),
+            ("set-cookie", "b=2; HttpOnly"),
+            ("SET-COOKIE", "a=1; Secure"),
+        ]);
+        let vals: Vec<&str> = r.header_all("Set-Cookie").collect();
+        assert_eq!(vals, vec!["a=1; Secure", "b=2; HttpOnly", "a=1; Secure"]);
+    }
+
+    #[test]
+    fn max_severity_none_when_empty() {
+        let report = TargetReport {
+            target: "https://t.test/".to_string(),
+            final_url: Some("https://t.test/".to_string()),
+            findings: Vec::new(),
+            error: None,
+        };
+        assert_eq!(report.max_severity(), None);
+    }
+
+    #[test]
+    fn max_severity_picks_highest() {
+        let report = TargetReport {
+            target: "https://t.test/".to_string(),
+            final_url: Some("https://t.test/".to_string()),
+            findings: vec![
+                TEST_RULE.finding("a").with_severity(Severity::Low),
+                TEST_RULE.finding("b").with_severity(Severity::High),
+                TEST_RULE.finding("c").with_severity(Severity::Info),
+            ],
+            error: None,
+        };
+        assert_eq!(report.max_severity(), Some(Severity::High));
+    }
+
+    #[test]
+    fn finding_json_has_no_key_field() {
+        let finding = TEST_RULE.finding("detail").with_key("cookie_name");
+        let value = serde_json::to_value(finding).expect("Finding should serialize to JSON");
+        let obj = value
+            .as_object()
+            .expect("Finding should serialize as object");
+        assert!(!obj.contains_key("key"));
+        assert_eq!(obj.get("severity").and_then(|v| v.as_str()), Some("medium"));
     }
 }

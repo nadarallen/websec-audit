@@ -17,7 +17,7 @@ This is the build handoff. Work **milestone by milestone, task by task, in order
 ## Progress checklist
 
 - [x] **M0 Scaffold**: [x] T0.1 [x] T0.2
-- [ ] **M1 Core model and rules**: [x] T1.1 [ ] T1.2 [ ] T1.3
+- [ ] **M1 Core model and rules**: [x] T1.1 [x] T1.2 [ ] T1.3
 - [ ] **M2 Header checks**: [ ] T2.1 [ ] T2.2 [ ] T2.3 [ ] T2.4
 - [ ] **M3 Cookie, CORS, redirect, security.txt checks**: [ ] T3.1 [ ] T3.2 [ ] T3.3 [ ] T3.4
 - [ ] **M4 TLS**: [ ] T4.1 [ ] T4.2
