@@ -1,10 +1,12 @@
 //! Network layer: HTTP fetching and TLS probing.
 
+use std::error::Error as StdError;
 use std::io::{self, ErrorKind};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Once};
 use std::time::Duration;
 
+use reqwest::redirect::Policy;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::CryptoProvider;
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
@@ -14,9 +16,12 @@ use rustls::{
 };
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
+use url::Url;
 
+use crate::checks::securitytxt::SecTxtResponse;
 use crate::checks::tls::{CertError, TlsInfo, TlsVersion};
 use crate::error::ScanError;
+use crate::model::ResponseData;
 
 static CRYPTO_INIT: Once = Once::new();
 
@@ -312,6 +317,195 @@ pub async fn probe_tls(host: &str, port: u16, timeout: Duration) -> Result<TlsOu
     tokio::time::timeout(timeout, fut)
         .await
         .map_err(|_| ScanError::Timeout(timeout))?
+}
+
+const MAX_REDIRECTS: usize = 5;
+const MAX_SECURITY_TXT_BYTES: usize = 64 * 1024;
+
+/// Passive HTTP/HTTPS fetcher that exposes every redirect hop without reading bodies.
+#[derive(Debug, Clone)]
+pub struct Fetcher {
+    client: reqwest::Client,
+    timeout: Duration,
+}
+
+fn is_dns_message(msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    lower.contains("dns error")
+        || lower.contains("failed to lookup address")
+        || lower.contains("name or service not known")
+        || lower.contains("nodename nor servname")
+        || lower.contains("no such host")
+}
+
+fn is_redirect_status(status: u16) -> bool {
+    matches!(status, 301 | 302 | 303 | 307 | 308)
+}
+
+fn resolve_redirect(current: &Url, status: u16, location: Option<&str>) -> Option<Url> {
+    if !is_redirect_status(status) {
+        return None;
+    }
+    let next = current.join(location?.trim()).ok()?;
+    matches!(next.scheme(), "http" | "https").then_some(next)
+}
+
+fn extract_headers(headers: &reqwest::header::HeaderMap) -> Vec<(String, String)> {
+    headers
+        .iter()
+        .map(|(name, value)| {
+            (
+                name.as_str().to_string(),
+                String::from_utf8_lossy(value.as_bytes()).into_owned(),
+            )
+        })
+        .collect()
+}
+
+fn truncate_utf8_bytes(mut s: String, max_bytes: usize) -> String {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s.truncate(end);
+    s
+}
+
+impl Fetcher {
+    /// Builds a passive HTTP client configured with manual redirects and the given timeout.
+    pub fn new(timeout: Duration, accept_invalid_certs: bool) -> Result<Self, ScanError> {
+        init_crypto();
+        let user_agent = format!(
+            "websec-audit/{} (+{})",
+            env!("CARGO_PKG_VERSION"),
+            env!("CARGO_PKG_REPOSITORY")
+        );
+        let client = reqwest::Client::builder()
+            .redirect(Policy::none())
+            .timeout(timeout)
+            .connect_timeout(timeout)
+            .user_agent(user_agent)
+            .danger_accept_invalid_certs(accept_invalid_certs)
+            .build()
+            .map_err(|e| ScanError::Http(e.to_string()))?;
+        Ok(Self { client, timeout })
+    }
+
+    fn map_error(&self, err: reqwest::Error) -> ScanError {
+        if err.is_timeout() {
+            return ScanError::Timeout(self.timeout);
+        }
+        if err.is_connect() {
+            let mut source: Option<&(dyn StdError + 'static)> = Some(&err);
+            while let Some(cur) = source {
+                if let Some(io_err) = cur.downcast_ref::<io::Error>()
+                    && io_err.kind() == ErrorKind::TimedOut
+                {
+                    return ScanError::Timeout(self.timeout);
+                }
+                if is_dns_message(&cur.to_string()) {
+                    return ScanError::Dns(err.to_string());
+                }
+                source = cur.source();
+            }
+            return ScanError::Connect(err.to_string());
+        }
+        ScanError::Http(err.to_string())
+    }
+
+    async fn send_get(
+        &self,
+        url: &Url,
+        extra_headers: &[(&str, &str)],
+    ) -> Result<reqwest::Response, ScanError> {
+        let mut req = self.client.get(url.clone());
+        for (name, value) in extra_headers {
+            req = req.header(*name, *value);
+        }
+        req.send().await.map_err(|e| self.map_error(e))
+    }
+
+    /// Sends GET requests starting at `url`, manually following up to 5 HTTP/HTTPS redirects.
+    ///
+    /// Response bodies are never read. Non-HTTP(S) redirect targets terminate the chain safely.
+    pub async fn get_chain(
+        &self,
+        url: Url,
+        extra_headers: &[(&str, &str)],
+    ) -> Result<Vec<ResponseData>, ScanError> {
+        let mut current = url;
+        let mut chain = Vec::new();
+
+        for hop in 0..=MAX_REDIRECTS {
+            let resp = self.send_get(&current, extra_headers).await?;
+            let status = resp.status().as_u16();
+            let headers = extract_headers(resp.headers());
+            let data = ResponseData::new(current.clone(), status, headers);
+            let next = if hop < MAX_REDIRECTS {
+                resolve_redirect(&current, status, data.header("location"))
+            } else {
+                None
+            };
+            chain.push(data);
+            match next {
+                Some(next_url) => current = next_url,
+                None => break,
+            }
+        }
+
+        Ok(chain)
+    }
+
+    /// Fetches `/.well-known/security.txt` relative to `base`, capping the body at 64 KiB.
+    ///
+    /// Follows up to 5 HTTP/HTTPS redirects. Returns `None` on any network or read failure.
+    pub async fn security_txt(&self, base: &Url) -> Option<SecTxtResponse> {
+        let mut current = base.join("/.well-known/security.txt").ok()?;
+
+        for hop in 0..=MAX_REDIRECTS {
+            let mut resp = self.send_get(&current, &[]).await.ok()?;
+            let status = resp.status().as_u16();
+            let headers = extract_headers(resp.headers());
+            let data = ResponseData::new(current.clone(), status, headers);
+
+            if hop < MAX_REDIRECTS
+                && let Some(next) = resolve_redirect(&current, status, data.header("location"))
+            {
+                current = next;
+                continue;
+            }
+
+            let content_type = data.header("content-type").map(str::to_string);
+            let mut buf = Vec::new();
+            while let Some(chunk) = resp.chunk().await.ok()? {
+                let remaining = MAX_SECURITY_TXT_BYTES.saturating_sub(buf.len());
+                if remaining == 0 {
+                    break;
+                }
+                let take = chunk.len().min(remaining);
+                buf.extend_from_slice(&chunk[..take]);
+                if buf.len() >= MAX_SECURITY_TXT_BYTES {
+                    break;
+                }
+            }
+
+            let body = truncate_utf8_bytes(
+                String::from_utf8_lossy(&buf).into_owned(),
+                MAX_SECURITY_TXT_BYTES,
+            );
+            return Some(SecTxtResponse {
+                url: current,
+                status,
+                content_type,
+                body,
+            });
+        }
+
+        None
+    }
 }
 
 #[cfg(test)]
