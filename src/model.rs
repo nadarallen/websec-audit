@@ -6,6 +6,8 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
+use crate::error::ScanError;
+
 const MAX_SANITIZED_CHARS: usize = 300;
 
 fn is_disallowed(ch: char) -> bool {
@@ -267,6 +269,16 @@ pub struct TargetReport {
 }
 
 impl TargetReport {
+    /// Builds a failed report for `target` with a sanitized error string.
+    pub fn failed(target: impl Into<String>, err: &ScanError) -> Self {
+        Self {
+            target: target.into(),
+            final_url: None,
+            findings: Vec::new(),
+            error: Some(sanitize(&err.to_string())),
+        }
+    }
+
     /// Returns the highest severity among all findings in this report, if any.
     pub fn max_severity(&self) -> Option<Severity> {
         self.findings.iter().map(|f| f.severity).max()
@@ -476,5 +488,19 @@ mod tests {
             .expect("Finding should serialize as object");
         assert!(!obj.contains_key("key"));
         assert_eq!(obj.get("severity").and_then(|v| v.as_str()), Some("medium"));
+    }
+
+    #[test]
+    fn target_report_failed_sanitizes_error() {
+        let err = ScanError::Dns("lookup failed for \x1b]0;PWNED\x07\u{9b}2Jhost".to_string());
+        let report = TargetReport::failed("https://example.test/", &err);
+        assert_eq!(report.target, "https://example.test/");
+        assert!(report.final_url.is_none());
+        assert!(report.findings.is_empty());
+        let msg = report.error.as_deref().expect("error should be Some");
+        assert!(!msg.contains('\x1b'));
+        assert!(!msg.contains('\x07'));
+        assert!(!msg.contains('\u{9b}'));
+        assert!(msg.contains('\u{FFFD}'));
     }
 }

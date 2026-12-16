@@ -1,5 +1,6 @@
 mod common;
 
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -10,7 +11,9 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 
+use websec_audit::model::Severity;
 use websec_audit::net::Fetcher;
+use websec_audit::scan::{ScanOptions, scan};
 
 fn redirect_response(status: StatusCode, location: &str, cookie: Option<&str>) -> Response {
     let mut resp = (status, "").into_response();
@@ -258,6 +261,227 @@ async fn only_get_requests_sent() {
     let recorded = methods.lock().expect("methods mutex").clone();
     assert_eq!(recorded.len(), 3);
     assert!(recorded.iter().all(|m| m == "GET"));
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn good_config_server_has_no_medium_or_higher() {
+    let app = Router::new()
+        .route(
+            "/",
+            get(|| async {
+                let mut resp = (StatusCode::OK, "ok").into_response();
+                let h = resp.headers_mut();
+                h.insert(
+                    "strict-transport-security",
+                    HeaderValue::from_static("max-age=63072000; includeSubDomains; preload"),
+                );
+                h.insert(
+                    "content-security-policy",
+                    HeaderValue::from_static(
+                        "default-src 'none'; script-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+                    ),
+                );
+                h.insert("x-content-type-options", HeaderValue::from_static("nosniff"));
+                h.insert("referrer-policy", HeaderValue::from_static("strict-origin-when-cross-origin"));
+                h.insert("permissions-policy", HeaderValue::from_static("geolocation=()"));
+                h.insert("cross-origin-opener-policy", HeaderValue::from_static("same-origin"));
+                h.insert("cross-origin-embedder-policy", HeaderValue::from_static("require-corp"));
+                h.insert("cross-origin-resource-policy", HeaderValue::from_static("same-origin"));
+                h.insert(
+                    header::SET_COOKIE,
+                    HeaderValue::from_static("__Host-sid=abc; Secure; HttpOnly; SameSite=Strict; Path=/"),
+                );
+                resp
+            }),
+        )
+        .route(
+            "/.well-known/security.txt",
+            get(|| async {
+                let mut resp = (
+                    StatusCode::OK,
+                    "Contact: mailto:security@t.test\nExpires: 2030-01-01T00:00:00Z\n",
+                )
+                    .into_response();
+                resp.headers_mut().insert(
+                    header::CONTENT_TYPE,
+                    HeaderValue::from_static("text/plain; charset=utf-8"),
+                );
+                resp
+            }),
+        );
+
+    let (_addr, base, server) = common::spawn_https_server(app).await;
+    // Local rcgen certificate is untrusted by webpki-roots; ignore WSA-TLS-003 in this hermetic test.
+    let opts = ScanOptions {
+        timeout: Duration::from_secs(5),
+        ignore: vec!["WSA-TLS-003".to_string()],
+        now: None,
+    };
+    let report = scan(base.as_str(), &opts).await;
+
+    assert_eq!(report.error, None);
+    assert_eq!(report.final_url.as_deref(), Some(base.as_str()));
+    assert!(
+        report
+            .findings
+            .iter()
+            .all(|f| f.severity < Severity::Medium),
+        "unexpected medium+ findings: {:?}",
+        report.findings
+    );
+    assert!(
+        report.findings.is_empty(),
+        "expected 0 findings, got {:?}",
+        report.findings
+    );
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn bad_config_server_reports_expected_rules() {
+    let app = Router::new().route(
+        "/",
+        get(|req: Request| async move {
+            let mut resp = (StatusCode::OK, "bad").into_response();
+            let h = resp.headers_mut();
+            h.insert("server", HeaderValue::from_static("Apache/2.4.58"));
+            h.insert("x-powered-by", HeaderValue::from_static("PHP/8.2"));
+            h.insert(header::SET_COOKIE, HeaderValue::from_static("sid=123"));
+            if let Some(origin) = req.headers().get("origin").cloned() {
+                h.insert("access-control-allow-origin", origin);
+                h.insert(
+                    "access-control-allow-credentials",
+                    HeaderValue::from_static("true"),
+                );
+            }
+            resp
+        }),
+    );
+
+    let (_addr, base, server) = common::spawn_https_server(app).await;
+    let opts = ScanOptions {
+        timeout: Duration::from_secs(5),
+        ignore: Vec::new(),
+        now: None,
+    };
+    let report = scan(base.as_str(), &opts).await;
+
+    assert_eq!(report.error, None);
+    assert_eq!(report.final_url.as_deref(), Some(base.as_str()));
+
+    let actual_ids: BTreeSet<&str> = report.findings.iter().map(|f| f.rule_id).collect();
+    let expected_ids: BTreeSet<&str> = [
+        "WSA-TLS-003",
+        "WSA-CORS-001",
+        "WSA-CORS-003",
+        "WSA-HSTS-001",
+        "WSA-CSP-001",
+        "WSA-HDR-002",
+        "WSA-COOKIE-001",
+        "WSA-COOKIE-002",
+        "WSA-HDR-001",
+        "WSA-HDR-004",
+        "WSA-LEAK-001",
+        "WSA-LEAK-002",
+        "WSA-SECTXT-001",
+        "WSA-HDR-006",
+        "WSA-HDR-007",
+        "WSA-HDR-008",
+        "WSA-HDR-009",
+        "WSA-COOKIE-003",
+    ]
+    .into_iter()
+    .collect();
+
+    assert_eq!(actual_ids, expected_ids);
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn hsts_checked_on_every_https_hop() {
+    let app = Router::new()
+        .route(
+            "/apex",
+            get(|| async { redirect_response(StatusCode::MOVED_PERMANENTLY, "/www", None) }),
+        )
+        .route(
+            "/www",
+            get(|| async {
+                let mut resp = (StatusCode::OK, "www").into_response();
+                resp.headers_mut().insert(
+                    "strict-transport-security",
+                    HeaderValue::from_static("max-age=63072000; includeSubDomains; preload"),
+                );
+                resp
+            }),
+        );
+
+    let (_addr, base, server) = common::spawn_https_server(app).await;
+    let apex_url = base.join("apex").expect("valid apex url");
+    let opts = ScanOptions {
+        timeout: Duration::from_secs(5),
+        ignore: Vec::new(),
+        now: None,
+    };
+    let report = scan(apex_url.as_str(), &opts).await;
+
+    assert_eq!(report.error, None);
+    let hsts = report
+        .findings
+        .iter()
+        .find(|f| f.rule_id == "WSA-HSTS-001")
+        .expect("expected WSA-HSTS-001 from apex hop");
+    assert!(
+        hsts.detail.contains("/apex"),
+        "expected detail to name apex hop, got: {}",
+        hsts.detail
+    );
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn duplicate_cookie_across_hops_reported_once() {
+    let app = Router::new()
+        .route(
+            "/hop1",
+            get(|| async { redirect_response(StatusCode::FOUND, "/hop2", Some("sid=1")) }),
+        )
+        .route(
+            "/hop2",
+            get(|| async {
+                let mut resp = (StatusCode::OK, "done").into_response();
+                resp.headers_mut()
+                    .insert(header::SET_COOKIE, HeaderValue::from_static("sid=1"));
+                resp
+            }),
+        );
+
+    let (_addr, base, server) = common::spawn_https_server(app).await;
+    let start_url = base.join("hop1").expect("valid hop1 url");
+    let opts = ScanOptions {
+        timeout: Duration::from_secs(5),
+        ignore: Vec::new(),
+        now: None,
+    };
+    let report = scan(start_url.as_str(), &opts).await;
+
+    assert_eq!(report.error, None);
+    for rule_id in ["WSA-COOKIE-001", "WSA-COOKIE-002", "WSA-COOKIE-003"] {
+        let count = report
+            .findings
+            .iter()
+            .filter(|f| f.rule_id == rule_id && f.key == "sid")
+            .count();
+        assert_eq!(
+            count, 1,
+            "expected exactly 1 {rule_id} finding for cookie 'sid', got {count}"
+        );
+    }
 
     server.abort();
 }
