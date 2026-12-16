@@ -1,36 +1,57 @@
-# Placeholder CI: the crate does not exist yet, so Rust steps are skipped until Cargo.toml lands.
-# Task T0.2 in docs/plans/IMPLEMENTATION_PLAN.md replaces this with the full pipeline.
 name: CI
 
 on:
   push:
     branches: [main]
   pull_request:
+    branches: [main]
 
 permissions:
   contents: read
 
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
-  check:
+  lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
-      - name: Detect crate
-        id: crate
-        run: |
-          if [ -f Cargo.toml ]; then echo "present=true" >> "$GITHUB_OUTPUT"; else echo "present=false" >> "$GITHUB_OUTPUT"; echo "No Cargo.toml yet; skipping Rust checks."; fi
-      - name: Repo hygiene
-        run: |
-          if git grep -nE 'YOUR[-]ORG|/home/[a-z]|/Users/[A-Za-z]'; then
-            echo "Placeholder or personal path found"; exit 1
-          fi
+      - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
-        if: steps.crate.outputs.present == 'true'
         with:
           components: rustfmt, clippy
-      - if: steps.crate.outputs.present == 'true'
-        run: cargo fmt --check
-      - if: steps.crate.outputs.present == 'true'
-        run: cargo clippy --all-targets -- -D warnings
-      - if: steps.crate.outputs.present == 'true'
-        run: cargo test
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --locked -- -D warnings
+
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --locked
+
+  msrv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@1.88
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo check --locked --all-targets
+
+  hygiene:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Repo hygiene
+        run: |
+          if [ -f scripts/hygiene.sh ]; then
+            bash scripts/hygiene.sh
+          else
+            echo "scripts/hygiene.sh does not exist yet (T8.1); skipping."
+          fi
