@@ -20,7 +20,7 @@ This is the build handoff. Work **milestone by milestone, task by task, in order
 - [x] **M1 Core model and rules**: [x] T1.1 [x] T1.2 [x] T1.3
 - [x] **M2 Header checks**: [x] T2.1 [x] T2.2 [x] T2.3 [x] T2.4
 - [x] **M3 Cookie, CORS, redirect, security.txt checks**: [x] T3.1 [x] T3.2 [x] T3.3 [x] T3.4
-- [ ] **M4 TLS**: [x] T4.1 [ ] T4.2
+- [x] **M4 TLS**: [x] T4.1 [x] T4.2
 - [ ] **M5 Network and scan orchestration**: [ ] T5.1 [ ] T5.2 [ ] T5.3
 - [ ] **M6 Output**: [ ] T6.1 [ ] T6.2 [ ] T6.3
 - [ ] **M7 CLI and config**: [ ] T7.1 [ ] T7.2 [ ] T7.3
