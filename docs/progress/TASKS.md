@@ -3,8 +3,8 @@
 ## Handoff
 - **Goal:** implement M0–M9 of `docs/plans/IMPLEMENTATION_PLAN.md`; public on GitHub with working code by ~2026-12-23.
 - **Process:** Antigravity (gemini-4-hydrogen) implements one milestone per worktree delegation; coordinator verifies (fmt, clippy, tests, privacy grep, deps, owned paths), runs `qa-reviewer` beyond scaffolding, fast-forwards `main`. Pushing `main` after each verified milestone is pre-approved (2026-12-16). Never push `prototype`.
-- **Last verified state:** M4 merged; fmt/clippy/test (145 passed) pass; QA APPROVE (docs/progress/reviews/m4.md). CI was green on 9c10d49 (M3).
-- **Next action:** delegate M5 (network and scan).
+- **Last verified state:** M5 merged (with QA fix-up); fmt/clippy/test (178 passed) pass; docs/progress/reviews/m5.md. CI green through M4 (c2ea6b8).
+- **Next action:** delegate M6 (output).
 - **Blockers:** none.
 
 ## Board
@@ -15,13 +15,14 @@
 | M2 Header checks | merged | QA approve, 0 blockers |
 | M3 Cookie/CORS/redirect/security.txt | merged | QA approve, 1 nit |
 | M4 TLS | merged | QA approve, 5 minor |
-| M5 Network and scan | todo | |
+| M5 Network and scan | merged | QA CHANGES then fix-up (userinfo, host scope, partial chains) done |
 | M6 Output | todo | |
 | M7 CLI and config | todo | |
 | M8 CI, lint, docs | todo | |
 | M9 Release | todo | |
 
 ## Carried follow-ups (from reviews)
+- M5 minors skipped: reqwest OS trust store vs webpki-roots mismatch (matters for M8/M9 minimal containers); header checks run on a final 3xx when a chain is truncated; scan deadline 6x timeout may be short for multi-hop; bare host with `://` in query rejected.
 - T5 (m4 review): `classify_tls_error` must carry the real timeout, not `Duration::ZERO`; add the LP-M3 incompatible-server integration test; say "no SNI sent" in the TLS-006 reason for IP targets; skip the IPv6 test half if `::1` cannot bind.
 - T5: sanitising constructor for `TargetReport` error + ESC test (m1 review).
 - T6: renderers sanitise again; add LESSONS test name `info_security_severity_is_0_1`.
