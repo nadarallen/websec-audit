@@ -362,11 +362,17 @@ fn is_redirect_status(status: u16) -> bool {
     matches!(status, 301 | 302 | 303 | 307 | 308)
 }
 
+pub(crate) fn strip_userinfo(url: &mut Url) {
+    let _ = url.set_username("");
+    let _ = url.set_password(None);
+}
+
 fn resolve_redirect(current: &Url, status: u16, location: Option<&str>) -> Option<Url> {
     if !is_redirect_status(status) {
         return None;
     }
-    let next = current.join(location?.trim()).ok()?;
+    let mut next = current.join(location?.trim()).ok()?;
+    strip_userinfo(&mut next);
     matches!(next.scheme(), "http" | "https").then_some(next)
 }
 
@@ -453,9 +459,10 @@ impl Fetcher {
     /// Response bodies are never read. Non-HTTP(S) redirect targets terminate the chain safely.
     pub async fn get_chain(
         &self,
-        url: Url,
+        mut url: Url,
         extra_headers: &[(&str, &str)],
     ) -> Result<Vec<ResponseData>, ScanError> {
+        strip_userinfo(&mut url);
         let mut current = url;
         let mut chain = Vec::new();
 
@@ -484,6 +491,7 @@ impl Fetcher {
     /// Follows up to 5 HTTP/HTTPS redirects. Returns `None` on any network or read failure.
     pub async fn security_txt(&self, base: &Url) -> Option<SecTxtResponse> {
         let mut current = base.join("/.well-known/security.txt").ok()?;
+        strip_userinfo(&mut current);
 
         for hop in 0..=MAX_REDIRECTS {
             let mut resp = self.send_get(&current, &[]).await.ok()?;
@@ -612,5 +620,22 @@ mod tests {
             classify_tls_error(&err, timeout),
             TlsErrorClass::Network(ScanError::Timeout(d)) if d == timeout
         ));
+    }
+
+    #[test]
+    fn redirect_with_userinfo_is_stripped() {
+        let base = Url::parse("https://host.example/start").expect("valid base URL");
+        let abs = resolve_redirect(&base, 302, Some("https://a:b@host.example/next"))
+            .expect("redirect should resolve");
+        assert_eq!(abs.username(), "");
+        assert_eq!(abs.password(), None);
+        assert_eq!(abs.as_str(), "https://host.example/next");
+
+        let base_with_auth = Url::parse("https://u:p@host.example/start").expect("valid URL");
+        let rel = resolve_redirect(&base_with_auth, 302, Some("/login"))
+            .expect("relative redirect should resolve");
+        assert_eq!(rel.username(), "");
+        assert_eq!(rel.password(), None);
+        assert_eq!(rel.as_str(), "https://host.example/login");
     }
 }

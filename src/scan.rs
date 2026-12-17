@@ -65,6 +65,12 @@ pub fn normalize_target(input: &str) -> Result<Url, ScanError> {
         )));
     }
 
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(ScanError::InvalidTarget(
+            "credentials in target URL are not supported".to_string(),
+        ));
+    }
+
     Ok(url)
 }
 
@@ -121,6 +127,7 @@ fn default_http_url(https_url: &Url) -> Option<Url> {
         return None;
     }
     let mut http_url = https_url.clone();
+    net::strip_userinfo(&mut http_url);
     http_url.set_scheme("http").ok()?;
     let _ = http_url.set_port(None);
     http_url.set_path("/");
@@ -294,6 +301,22 @@ mod tests {
             normalize_target("   \t "),
             Err(ScanError::InvalidTarget(_))
         ));
+    }
+
+    #[test]
+    fn normalize_rejects_userinfo() {
+        for raw in [
+            "https://u:p@example.com/",
+            "https://u@example.com/",
+            "https://:p@example.com/",
+            "http://user:pass@example.com/app",
+            "u:p@example.com",
+        ] {
+            assert!(
+                matches!(normalize_target(raw), Err(ScanError::InvalidTarget(_))),
+                "expected InvalidTarget for {raw}"
+            );
+        }
     }
 
     #[test]
