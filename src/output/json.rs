@@ -160,9 +160,13 @@ mod tests {
             error: Some("err\x1b[31mmsg\x07".to_string()),
         };
 
-        let json_raw = render_json(&[hostile_report]);
+        let json_raw = render_json(std::slice::from_ref(&hostile_report));
         let json_val: Value = serde_json::from_str(&json_raw).expect("valid JSON");
         assert_no_raw_control_chars(&json_val);
+
+        let sarif_raw = crate::output::sarif::render_sarif(&[hostile_report], "README.md");
+        let sarif_val: Value = serde_json::from_str(&sarif_raw).expect("valid SARIF JSON");
+        assert_no_raw_control_chars(&sarif_val);
     }
 
     #[test]
