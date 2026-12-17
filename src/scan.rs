@@ -140,10 +140,8 @@ fn collect_chain_urls(chain: &[ResponseData]) -> Vec<Url> {
     chain.iter().map(|r| r.url.clone()).collect()
 }
 
-async fn probe_http_redirect(fetcher: &Fetcher, url: &Url) -> Vec<Finding> {
-    let Some(http_url) = default_http_url(url) else {
-        return Vec::new();
-    };
+/// Probes an explicit plaintext HTTP URL and checks whether it redirects to HTTPS.
+pub async fn probe_http_redirect_at(fetcher: &Fetcher, http_url: Url) -> Vec<Finding> {
     let Ok(chain) = fetcher.get_chain(http_url, &[]).await else {
         return Vec::new();
     };
@@ -154,9 +152,16 @@ async fn probe_http_redirect(fetcher: &Fetcher, url: &Url) -> Vec<Finding> {
     checks::redirect::check(&urls, last.status)
 }
 
+async fn probe_http_redirect(fetcher: &Fetcher, url: &Url) -> Vec<Finding> {
+    let Some(http_url) = default_http_url(url) else {
+        return Vec::new();
+    };
+    probe_http_redirect_at(fetcher, http_url).await
+}
+
 async fn probe_cors(fetcher: &Fetcher, url: &Url, sent_origin: &str) -> Vec<Finding> {
     let Ok(chain) = fetcher
-        .get_chain(url.clone(), &[("Origin", sent_origin)])
+        .get_same_host_chain(url.clone(), &[("Origin", sent_origin)])
         .await
     else {
         return Vec::new();
@@ -215,7 +220,7 @@ async fn scan_inner(target: &str, opts: &ScanOptions) -> TargetReport {
             &ScanError::Http("empty response chain from target".to_string()),
         );
     };
-    let final_url = Some(final_resp.url.to_string());
+    let final_url = Some(crate::model::sanitize(final_resp.url.as_str()));
 
     for hop in &main_chain {
         findings.extend(checks::hsts::check(hop));
@@ -390,5 +395,27 @@ mod tests {
                 "WSA-HDR-007",  // Info
             ]
         );
+    }
+
+    #[test]
+    fn default_http_url_strips_path_query_and_port() {
+        let url = Url::parse("https://example.com/app/login?next=1#top").expect("valid URL");
+        let http = default_http_url(&url).expect("should build default http URL");
+        assert_eq!(http.as_str(), "http://example.com/");
+
+        let explicit_default_port =
+            Url::parse("https://example.com:443/path?x=2").expect("valid URL");
+        let http2 =
+            default_http_url(&explicit_default_port).expect("default 443 is stripped by Url");
+        assert_eq!(http2.as_str(), "http://example.com/");
+    }
+
+    #[test]
+    fn default_http_url_none_for_http_or_explicit_port() {
+        let http = Url::parse("http://example.com/").expect("valid URL");
+        assert_eq!(default_http_url(&http), None);
+
+        let custom_port = Url::parse("https://example.com:8443/").expect("valid URL");
+        assert_eq!(default_http_url(&custom_port), None);
     }
 }

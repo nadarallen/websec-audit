@@ -12,9 +12,9 @@ argv / TOML ──► cli + config ──► for each target (sequential):
                                      │    └─ Incompatible ⇒ WSA-TLS-006, stop this target (no HTTP possible)
                                      ├─ net::Fetcher::get_chain(url)     ──► Vec<ResponseData> (every hop)
                                      └─ concurrently (tokio::join!):
-                                          ├─ GET http://host/            ──► redirect check
-                                          ├─ 2× GET with Origin header    ──► CORS checks
-                                          └─ GET /.well-known/security.txt ──► security.txt check
+                                          ├─ GET http://host/            ──► redirect check (default port only)
+                                          ├─ 2× GET with Origin header    ──► CORS checks (original host only)
+                                          └─ GET /.well-known/security.txt ──► security.txt check (original host only)
                                    pure checks::* ──► Vec<Finding>
                                    filter --ignore, dedupe, sort
                                  ──► TargetReport
@@ -26,6 +26,8 @@ Rules:
 - **Checks are pure.** No I/O, no `SystemTime::now()`. The current time is passed in as `OffsetDateTime`.
 - **`net` is the only module that touches the network.** `scan` orchestrates; it contains no rule logic.
 - **Targets run sequentially**; the probes for one target run concurrently.
+- **FR-006 HTTP → HTTPS probe:** only runs for `https://` targets without an explicit non-default port (`url.port().is_none()`). Targets on an explicit non-default port (for example `https://host:8443/`) skip the port-80 plaintext probe because port 80 does not correspond to the non-default service port.
+- **`http://` targets:** `http://` targets do not run `net::probe_tls` (even if they redirect to `https://`), so TLS rules (`WSA-TLS-002`..`006`) only apply to `https://` targets.
 
 ## 2. Modules
 

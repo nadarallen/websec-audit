@@ -362,6 +362,12 @@ fn is_redirect_status(status: u16) -> bool {
     matches!(status, 301 | 302 | 303 | 307 | 308)
 }
 
+fn same_host_and_port(a: &Url, b: &Url) -> bool {
+    let host_a = a.host_str().map(str::to_ascii_lowercase);
+    let host_b = b.host_str().map(str::to_ascii_lowercase);
+    host_a.is_some() && host_a == host_b && a.port_or_known_default() == b.port_or_known_default()
+}
+
 pub(crate) fn strip_userinfo(url: &mut Url) {
     let _ = url.set_username("");
     let _ = url.set_password(None);
@@ -454,25 +460,29 @@ impl Fetcher {
         req.send().await.map_err(|e| self.map_error(e))
     }
 
-    /// Sends GET requests starting at `url`, manually following up to 5 HTTP/HTTPS redirects.
-    ///
-    /// Response bodies are never read. Non-HTTP(S) redirect targets terminate the chain safely.
-    pub async fn get_chain(
+    async fn get_chain_inner(
         &self,
         mut url: Url,
         extra_headers: &[(&str, &str)],
+        same_host_only: bool,
     ) -> Result<Vec<ResponseData>, ScanError> {
         strip_userinfo(&mut url);
+        let start = url.clone();
         let mut current = url;
         let mut chain = Vec::new();
 
         for hop in 0..=MAX_REDIRECTS {
-            let resp = self.send_get(&current, extra_headers).await?;
+            let resp = match self.send_get(&current, extra_headers).await {
+                Ok(r) => r,
+                Err(_) if hop > 0 => return Ok(chain),
+                Err(e) => return Err(e),
+            };
             let status = resp.status().as_u16();
             let headers = extract_headers(resp.headers());
             let data = ResponseData::new(current.clone(), status, headers);
             let next = if hop < MAX_REDIRECTS {
                 resolve_redirect(&current, status, data.header("location"))
+                    .filter(|next_url| !same_host_only || same_host_and_port(&start, next_url))
             } else {
                 None
             };
@@ -486,12 +496,35 @@ impl Fetcher {
         Ok(chain)
     }
 
+    /// Sends GET requests starting at `url`, manually following up to 5 HTTP/HTTPS redirects.
+    ///
+    /// Response bodies are never read. Non-HTTP(S) redirect targets terminate the chain safely,
+    /// and errors on later hops (`hop > 0`) return the partial chain gathered so far.
+    pub async fn get_chain(
+        &self,
+        url: Url,
+        extra_headers: &[(&str, &str)],
+    ) -> Result<Vec<ResponseData>, ScanError> {
+        self.get_chain_inner(url, extra_headers, false).await
+    }
+
+    /// Like [`Fetcher::get_chain`], but stops before following any cross-host/port redirect.
+    pub(crate) async fn get_same_host_chain(
+        &self,
+        url: Url,
+        extra_headers: &[(&str, &str)],
+    ) -> Result<Vec<ResponseData>, ScanError> {
+        self.get_chain_inner(url, extra_headers, true).await
+    }
+
     /// Fetches `/.well-known/security.txt` relative to `base`, capping the body at 64 KiB.
     ///
-    /// Follows up to 5 HTTP/HTTPS redirects. Returns `None` on any network or read failure.
+    /// Follows up to 5 same-host HTTP/HTTPS redirects. Returns `None` on cross-host redirects
+    /// or any network or read failure.
     pub async fn security_txt(&self, base: &Url) -> Option<SecTxtResponse> {
         let mut current = base.join("/.well-known/security.txt").ok()?;
         strip_userinfo(&mut current);
+        let start = current.clone();
 
         for hop in 0..=MAX_REDIRECTS {
             let mut resp = self.send_get(&current, &[]).await.ok()?;
@@ -502,6 +535,9 @@ impl Fetcher {
             if hop < MAX_REDIRECTS
                 && let Some(next) = resolve_redirect(&current, status, data.header("location"))
             {
+                if !same_host_and_port(&start, &next) {
+                    return None;
+                }
                 current = next;
                 continue;
             }
