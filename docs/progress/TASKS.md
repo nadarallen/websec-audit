@@ -4,7 +4,7 @@
 - **Goal:** implement M0–M9 of `docs/plans/IMPLEMENTATION_PLAN.md`; public on GitHub with working code by ~2026-12-23.
 - **Process:** Antigravity (gemini-4-hydrogen) implements one milestone per worktree delegation; coordinator verifies (fmt, clippy, tests, privacy grep, deps, owned paths), runs `qa-reviewer` beyond scaffolding, fast-forwards `main`. Pushing `main` after each verified milestone is pre-approved (2026-12-16). Never push `prototype`.
 - **Last verified state:** M6 merged; fmt/clippy/test (197 passed) pass; QA APPROVE (docs/progress/reviews/m6.md). CI green on M6 (35e5652).
-- **Next action:** delegate M7 (CLI and config) once the Antigravity weekly quota resets (2026-12-22T06:19Z); then M8, M9.
+- **Next action:** delegate M7 (CLI and config) with the ready brief `docs/progress/briefs/m7.md` (2026-12-21; folds in the T7 follow-ups) once the Antigravity weekly quota resets (2026-12-22T06:19Z); then M8, M9. Push needs Allen's yes (his 2026-12-21 instruction overrides the 2026-12-16 pre-approval).
 - **Blockers:** HOLD: Antigravity weekly limit is 0% (shared by 5 projects) until 2026-12-22T06:19Z. Briefs must start with the ponytail SKILL.md read line (see ~/.claude/CLAUDE.md).
 
 ## Board
