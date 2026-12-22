@@ -234,6 +234,65 @@ fn userinfo_password_never_echoed() {
     }
 }
 
+#[test]
+fn malformed_credential_urls_never_echo_password() {
+    for target in [
+        "http://alice:hu#nter2@127.0.0.1:1/",
+        "http://alice:hu?nter2@127.0.0.1:1/",
+        "http://alice:hu/nter2@127.0.0.1:1/",
+        "//alice:hunter2@127.0.0.1:1",
+        "http:/alice:hunter2@127.0.0.1:1",
+        "alice:hun ter2@127.0.0.1:1",
+        "http://alice:hunter2%40127.0.0.1:1",
+    ] {
+        for format in ["table", "json", "sarif"] {
+            let out = cargo_bin_cmd!("websec-audit")
+                .args(["--timeout", "2", "--format", format, target])
+                .output()
+                .expect("run binary");
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                !stdout.contains("nter2") && !stdout.contains("ter2@") && !stdout.contains("alice"),
+                "{format} {target}: {stdout}"
+            );
+            assert!(
+                !stderr.contains("nter2") && !stderr.contains("ter2@") && !stderr.contains("alice"),
+                "{format} stderr {target}: {stderr}"
+            );
+        }
+    }
+}
+
+#[test]
+fn config_error_redacts_target_credentials() {
+    let dir = TempDir::new().expect("tempdir");
+    for (idx, bad_toml) in [
+        "targets = [\"http://alice:hunter2@h/\" \"x\"]\n",
+        "targets = [\"http://alice:hu#nter2@h/\" \"x\"]\n",
+        "targets = [\"//alice:hunter2@h\" \"x\"]\n",
+        "targets = [\"http:/alice:hunter2@h\" \"x\"]\n",
+        "targets = [\"alice:hun ter2@h\" \"x\"]\n",
+        "targets = [\"http://alice:hunter2%40h:1\" \"x\"]\n",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let cfg_path = dir.path().join(format!("cred_{idx}.toml"));
+        std::fs::write(&cfg_path, bad_toml).expect("write bad toml");
+        let out = cargo_bin_cmd!("websec-audit")
+            .args(["--config", cfg_path.to_str().expect("utf8 path")])
+            .output()
+            .expect("run binary");
+        assert_eq!(out.status.code(), Some(2));
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !stderr.contains("nter2") && !stderr.contains("alice"),
+            "config error leaked credentials for {bad_toml}: {stderr}"
+        );
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn stdout_write_failure_exits_2_without_panic() {

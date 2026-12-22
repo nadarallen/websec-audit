@@ -2,7 +2,7 @@
 
 use serde::Serialize;
 
-use crate::model::{Finding, Severity, TargetReport, sanitize};
+use crate::model::{Finding, Severity, TargetReport, redact_userinfo, sanitize};
 
 #[derive(Serialize)]
 struct JsonReportPayload {
@@ -45,10 +45,13 @@ impl From<&Finding> for SanitizedFinding {
 impl From<&TargetReport> for SanitizedReport {
     fn from(r: &TargetReport) -> Self {
         Self {
-            target: sanitize(&r.target),
-            final_url: r.final_url.as_deref().map(sanitize),
+            target: sanitize(&redact_userinfo(&r.target)),
+            final_url: r
+                .final_url
+                .as_deref()
+                .map(|u| sanitize(&redact_userinfo(u))),
             findings: r.findings.iter().map(SanitizedFinding::from).collect(),
-            error: r.error.as_deref().map(sanitize),
+            error: r.error.as_deref().map(|e| sanitize(&redact_userinfo(e))),
         }
     }
 }

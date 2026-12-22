@@ -2,7 +2,7 @@
 
 use std::fmt::Write as _;
 
-use crate::model::{Severity, TargetReport, sanitize};
+use crate::model::{Severity, TargetReport, redact_userinfo, sanitize};
 
 const ALL_SEVERITIES_DESC: [Severity; 5] = [
     Severity::Critical,
@@ -34,7 +34,7 @@ pub fn render_table(reports: &[TargetReport], color: bool) -> String {
             out.push('\n');
         }
 
-        let target = sanitize(&report.target);
+        let target = sanitize(&redact_userinfo(&report.target));
         if color {
             let _ = writeln!(out, "\x1b[1mTarget: {target}\x1b[0m");
         } else {
@@ -42,11 +42,11 @@ pub fn render_table(reports: &[TargetReport], color: bool) -> String {
         }
 
         if let Some(final_url) = &report.final_url {
-            let _ = writeln!(out, "Final URL: {}", sanitize(final_url));
+            let _ = writeln!(out, "Final URL: {}", sanitize(&redact_userinfo(final_url)));
         }
 
         if let Some(err) = &report.error {
-            let err = sanitize(err);
+            let err = sanitize(&redact_userinfo(err));
             if color {
                 let _ = writeln!(out, "  \x1b[31mERROR\x1b[0m  {err}");
             } else {

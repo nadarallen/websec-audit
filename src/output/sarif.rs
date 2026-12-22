@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-use crate::model::{Finding, Rule, TargetReport, sanitize};
+use crate::model::{Finding, Rule, TargetReport, redact_userinfo, sanitize};
 use crate::rules::{self, RULES};
 
 const SARIF_SCHEMA: &str = "https://json.schemastore.org/sarif-2.1.0.json";
@@ -206,12 +206,12 @@ pub fn render_sarif(reports: &[TargetReport], artifact: &str) -> String {
     let mut notifications = Vec::new();
 
     for report in reports {
-        let clean_target = sanitize(&report.target);
+        let clean_target = sanitize(&redact_userinfo(&report.target));
         if let Some(err) = &report.error {
             notifications.push(SarifNotification {
                 level: "error",
                 message: SarifText {
-                    text: format!("{clean_target}: {}", sanitize(err)),
+                    text: format!("{clean_target}: {}", sanitize(&redact_userinfo(err))),
                 },
             });
             continue;
@@ -220,7 +220,7 @@ pub fn render_sarif(reports: &[TargetReport], artifact: &str) -> String {
         let logical_name = report
             .final_url
             .as_deref()
-            .map(sanitize)
+            .map(|u| sanitize(&redact_userinfo(u)))
             .unwrap_or_else(|| clean_target.clone());
 
         for f in &report.findings {

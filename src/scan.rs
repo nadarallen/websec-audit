@@ -192,7 +192,7 @@ async fn scan_inner(target: &str, opts: &ScanOptions) -> TargetReport {
                 let findings =
                     filter_dedupe_sort(vec![checks::tls::incompatible(&reason)], &opts.ignore);
                 return TargetReport {
-                    target: target.to_string(),
+                    target: redact_userinfo(target),
                     final_url: None,
                     findings,
                     error: None,
@@ -251,7 +251,7 @@ async fn scan_inner(target: &str, opts: &ScanOptions) -> TargetReport {
     findings.extend(checks::securitytxt::check(sec_txt_resp.as_ref(), now));
 
     TargetReport {
-        target: target.to_string(),
+        target: redact_userinfo(target),
         final_url,
         findings: filter_dedupe_sort(findings, &opts.ignore),
         error: None,
