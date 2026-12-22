@@ -2,7 +2,10 @@
 
 use clap::Parser;
 
-fn main() -> std::process::ExitCode {
+#[tokio::main]
+async fn main() -> std::process::ExitCode {
     let cli = websec_audit::cli::Cli::parse();
-    websec_audit::cli::run(cli)
+    let code = websec_audit::cli::run(cli).await;
+    let byte = u8::try_from(code).unwrap_or(1);
+    std::process::ExitCode::from(byte)
 }

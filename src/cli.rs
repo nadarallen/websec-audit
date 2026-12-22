@@ -1,14 +1,19 @@
 //! Command-line interface, configuration merge, and exit-code handling.
 
 use std::fmt::Write as _;
-use std::path::PathBuf;
+use std::io::IsTerminal;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use clap::Parser;
+use serde::Serialize;
 
-use crate::config::{Config, ConfigError};
-use crate::model::Severity;
-use crate::output::Format;
+use crate::config::{self, Config, ConfigError};
+use crate::model::{Severity, TargetReport};
+use crate::net;
+use crate::output::{self, Format};
+use crate::rules::RULES;
+use crate::scan::{self, ScanOptions};
 
 const DEFAULT_TIMEOUT_SECS: u64 = 10;
 
@@ -187,19 +192,194 @@ pub fn merge(cli: &Cli, cfg: Config) -> Result<Settings, ConfigError> {
     })
 }
 
-/// Run the CLI and return the process exit code.
-pub fn run(_cli: Cli) -> std::process::ExitCode {
-    println!("websec-audit {}", env!("CARGO_PKG_VERSION"));
-    std::process::ExitCode::SUCCESS
+/// Computes the process exit code from scan reports and `--fail-on` threshold.
+///
+/// Returns `1` if any finding reaches `fail_on`, else `3` if any target errored, else `0`.
+pub fn exit_code(reports: &[TargetReport], fail_on: Option<Severity>) -> i32 {
+    let threshold_hit = fail_on.is_some_and(|threshold| {
+        reports
+            .iter()
+            .any(|r| r.max_severity().is_some_and(|max| max >= threshold))
+    });
+    if threshold_hit {
+        return 1;
+    }
+    if reports.iter().any(|r| r.error.is_some()) {
+        return 3;
+    }
+    0
+}
+
+fn resolve_color(mode: ColorMode, has_output_file: bool, is_tty: bool, no_color_set: bool) -> bool {
+    if has_output_file {
+        return false;
+    }
+    match mode {
+        ColorMode::Always => true,
+        ColorMode::Never => false,
+        ColorMode::Auto => is_tty && !no_color_set,
+    }
+}
+
+fn should_use_color(mode: ColorMode, output: Option<&Path>) -> bool {
+    resolve_color(
+        mode,
+        output.is_some(),
+        std::io::stdout().is_terminal(),
+        std::env::var_os("NO_COLOR").is_some(),
+    )
+}
+
+#[derive(Serialize)]
+struct RuleEntry {
+    id: &'static str,
+    severity: Severity,
+    title: &'static str,
+    reference: &'static str,
+    fix: &'static str,
+}
+
+fn render_rules(format: Format, sarif_artifact: &str) -> String {
+    match format {
+        Format::Table => {
+            let mut out = String::new();
+            for rule in RULES {
+                let _ = writeln!(
+                    out,
+                    "{:<14}  {:<8}  {}",
+                    rule.id,
+                    rule.severity.as_str().to_ascii_uppercase(),
+                    rule.title
+                );
+            }
+            out
+        }
+        Format::Json => {
+            let entries: Vec<RuleEntry> = RULES
+                .iter()
+                .map(|r| RuleEntry {
+                    id: r.id,
+                    severity: r.severity,
+                    title: r.title,
+                    reference: r.reference,
+                    fix: r.fix,
+                })
+                .collect();
+            serde_json::to_string_pretty(&entries).unwrap_or_else(|_| "[]".to_string())
+        }
+        Format::Sarif => output::sarif::render_sarif(&[], sarif_artifact),
+    }
+}
+
+fn render_reports(reports: &[TargetReport], settings: &Settings) -> String {
+    match settings.format {
+        Format::Table => {
+            let color = should_use_color(settings.color, settings.output.as_deref());
+            output::table::render_table(reports, color)
+        }
+        Format::Json => output::json::render_json(reports),
+        Format::Sarif => output::sarif::render_sarif(reports, &settings.sarif_artifact),
+    }
+}
+
+fn write_output(output: Option<&Path>, text: &str) -> std::io::Result<()> {
+    match output {
+        Some(path) => {
+            let content = if text.ends_with('\n') {
+                text.to_string()
+            } else {
+                format!("{text}\n")
+            };
+            std::fs::write(path, content)
+        }
+        None => {
+            if text.ends_with('\n') {
+                print!("{text}");
+            } else {
+                println!("{text}");
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Runs the CLI command and returns the POSIX-compatible exit code (`0`, `1`, `2`, or `3`).
+pub async fn run(cli: Cli) -> i32 {
+    let cfg = match &cli.config {
+        Some(path) => match config::load(path) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("error: {e}");
+                return 2;
+            }
+        },
+        None => Config::default(),
+    };
+
+    let settings = match merge(&cli, cfg) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return 2;
+        }
+    };
+
+    if settings.list_rules {
+        let rendered = render_rules(settings.format, &settings.sarif_artifact);
+        if let Err(e) = write_output(settings.output.as_deref(), &rendered) {
+            eprintln!("error: failed to write output: {e}");
+            return 2;
+        }
+        return 0;
+    }
+
+    net::init_crypto();
+    let opts = ScanOptions {
+        timeout: settings.timeout,
+        ignore: settings.ignore.clone(),
+        now: None,
+    };
+
+    let mut reports = Vec::with_capacity(settings.targets.len());
+    for target in &settings.targets {
+        reports.push(scan::scan(target, &opts).await);
+    }
+
+    let rendered = render_reports(&reports, &settings);
+    if let Err(e) = write_output(settings.output.as_deref(), &rendered) {
+        eprintln!("error: failed to write output: {e}");
+        return 2;
+    }
+
+    exit_code(&reports, settings.fail_on)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rules;
     use clap::CommandFactory;
 
     fn parse_cli(args: &[&str]) -> Cli {
         Cli::try_parse_from(args).expect("CLI args should parse")
+    }
+
+    fn report_with_severity(sev: Severity) -> TargetReport {
+        TargetReport {
+            target: "https://example.test/".to_string(),
+            final_url: Some("https://example.test/".to_string()),
+            findings: vec![rules::HSTS_MISSING.finding("test").with_severity(sev)],
+            error: None,
+        }
+    }
+
+    fn errored_report() -> TargetReport {
+        TargetReport {
+            target: "https://broken.test/".to_string(),
+            final_url: None,
+            findings: Vec::new(),
+            error: Some("connection failed".to_string()),
+        }
     }
 
     #[test]
@@ -339,5 +519,51 @@ mod tests {
         ]);
         let settings = merge(&cli, Config::default()).expect("spaces should be percent-encoded");
         assert_eq!(settings.sarif_artifact, "docs/security%20report.md");
+    }
+
+    #[test]
+    fn exit_0_when_below_threshold() {
+        let reports = vec![report_with_severity(Severity::Medium)];
+        assert_eq!(exit_code(&reports, Some(Severity::High)), 0);
+    }
+
+    #[test]
+    fn exit_1_when_at_threshold() {
+        let reports = vec![report_with_severity(Severity::High)];
+        assert_eq!(exit_code(&reports, Some(Severity::High)), 1);
+
+        let critical = vec![report_with_severity(Severity::Critical)];
+        assert_eq!(exit_code(&critical, Some(Severity::High)), 1);
+    }
+
+    #[test]
+    fn exit_3_when_error() {
+        let reports = vec![errored_report()];
+        assert_eq!(exit_code(&reports, Some(Severity::High)), 3);
+    }
+
+    #[test]
+    fn exit_1_wins_over_3() {
+        let reports = vec![errored_report(), report_with_severity(Severity::High)];
+        assert_eq!(exit_code(&reports, Some(Severity::High)), 1);
+    }
+
+    #[test]
+    fn no_fail_on_never_1() {
+        let reports = vec![report_with_severity(Severity::Critical)];
+        assert_eq!(exit_code(&reports, None), 0);
+
+        let mixed = vec![errored_report(), report_with_severity(Severity::Critical)];
+        assert_eq!(exit_code(&mixed, None), 3);
+    }
+
+    #[test]
+    fn color_resolution_rules() {
+        assert!(resolve_color(ColorMode::Auto, false, true, false));
+        assert!(!resolve_color(ColorMode::Auto, false, true, true));
+        assert!(!resolve_color(ColorMode::Auto, false, false, false));
+        assert!(resolve_color(ColorMode::Always, false, false, true));
+        assert!(!resolve_color(ColorMode::Always, true, true, false));
+        assert!(!resolve_color(ColorMode::Never, false, true, false));
     }
 }
