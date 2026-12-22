@@ -35,6 +35,46 @@ pub fn sanitize(s: &str) -> String {
     out
 }
 
+/// Redacts any `userinfo@` segment in a target URL or error string so credentials are never echoed.
+pub fn redact_userinfo(s: &str) -> String {
+    if let Some(first_sep) = s.find("://") {
+        let mut out = String::with_capacity(s.len());
+        let mut rest = s;
+        let mut sep = first_sep;
+        loop {
+            let after_scheme = sep + 3;
+            out.push_str(&rest[..after_scheme]);
+            let tail = &rest[after_scheme..];
+            let auth_end = tail.find(['/', '?', '#']).unwrap_or(tail.len());
+            let auth = &tail[..auth_end];
+            if let Some(at_pos) = auth.rfind('@') {
+                out.push_str("[REDACTED]@");
+                out.push_str(&auth[at_pos + 1..]);
+            } else {
+                out.push_str(auth);
+            }
+            rest = &tail[auth_end..];
+            match rest.find("://") {
+                Some(next_sep) => sep = next_sep,
+                None => {
+                    out.push_str(rest);
+                    break;
+                }
+            }
+        }
+        return out;
+    }
+
+    let auth_end = s.find(['/', '?', '#']).unwrap_or(s.len());
+    let auth = &s[..auth_end];
+    if let Some(at_pos) = auth.rfind('@')
+        && !auth[..at_pos].chars().any(char::is_whitespace)
+    {
+        return format!("[REDACTED]@{}", &s[at_pos + 1..]);
+    }
+    s.to_string()
+}
+
 /// Severity level of a finding or rule, ordered from least to most severe.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]
@@ -267,13 +307,14 @@ pub struct TargetReport {
 }
 
 impl TargetReport {
-    /// Builds a failed report for `target` with a sanitized error string.
+    /// Builds a failed report for `target` with redacted userinfo and a sanitized error string.
     pub fn failed(target: impl Into<String>, err: &ScanError) -> Self {
+        let target_raw = target.into();
         Self {
-            target: target.into(),
+            target: sanitize(&redact_userinfo(&target_raw)),
             final_url: None,
             findings: Vec::new(),
-            error: Some(sanitize(&err.to_string())),
+            error: Some(sanitize(&redact_userinfo(&err.to_string()))),
         }
     }
 
@@ -500,5 +541,38 @@ mod tests {
         assert!(!msg.contains('\x07'));
         assert!(!msg.contains('\u{9b}'));
         assert!(msg.contains('\u{FFFD}'));
+    }
+
+    #[test]
+    fn redact_userinfo_strips_credentials_and_preserves_path_at() {
+        assert_eq!(
+            redact_userinfo("http://alice:hunter2@127.0.0.1:1/"),
+            "http://[REDACTED]@127.0.0.1:1/"
+        );
+        assert_eq!(
+            redact_userinfo("https://alice:p@ss@example.com/@profile"),
+            "https://[REDACTED]@example.com/@profile"
+        );
+        assert_eq!(
+            redact_userinfo("alice:hunter2@example.com/app"),
+            "[REDACTED]@example.com/app"
+        );
+        assert_eq!(
+            redact_userinfo("https://example.com/@alice?email=a@b"),
+            "https://example.com/@alice?email=a@b"
+        );
+    }
+
+    #[test]
+    fn target_report_failed_redacts_userinfo() {
+        let err = ScanError::InvalidTarget(
+            "http://alice:hunter2@127.0.0.1:99999/: invalid port".to_string(),
+        );
+        let report = TargetReport::failed("http://alice:hunter2@127.0.0.1:99999/", &err);
+        assert!(!report.target.contains("alice"));
+        assert!(!report.target.contains("hunter2"));
+        let msg = report.error.as_deref().expect("error should be Some");
+        assert!(!msg.contains("alice"));
+        assert!(!msg.contains("hunter2"));
     }
 }

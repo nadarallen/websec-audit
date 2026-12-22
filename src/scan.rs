@@ -10,7 +10,7 @@ use url::Url;
 use crate::checks;
 use crate::checks::cors::PROBE_ORIGIN;
 use crate::error::ScanError;
-use crate::model::{Finding, ResponseData, TargetReport};
+use crate::model::{Finding, ResponseData, TargetReport, redact_userinfo};
 use crate::net::{self, Fetcher, TlsOutcome};
 
 /// Options controlling a single target scan.
@@ -49,8 +49,8 @@ pub fn normalize_target(input: &str) -> Result<Url, ScanError> {
         format!("https://{trimmed}")
     };
 
-    let url =
-        Url::parse(&candidate).map_err(|e| ScanError::InvalidTarget(format!("{trimmed}: {e}")))?;
+    let url = Url::parse(&candidate)
+        .map_err(|e| ScanError::InvalidTarget(format!("{}: {e}", redact_userinfo(trimmed))))?;
 
     if !matches!(url.scheme(), "http" | "https") {
         return Err(ScanError::InvalidTarget(format!(
@@ -61,7 +61,8 @@ pub fn normalize_target(input: &str) -> Result<Url, ScanError> {
 
     if url.host_str().is_none_or(str::is_empty) {
         return Err(ScanError::InvalidTarget(format!(
-            "missing host in target '{trimmed}'"
+            "missing host in target '{}'",
+            redact_userinfo(trimmed)
         )));
     }
 
@@ -322,6 +323,11 @@ mod tests {
                 "expected InvalidTarget for {raw}"
             );
         }
+
+        let err = normalize_target("http://alice:hunter2@127.0.0.1:99999/")
+            .expect_err("invalid port with userinfo must fail");
+        let msg = err.to_string();
+        assert!(!msg.contains("alice") && !msg.contains("hunter2"), "{msg}");
     }
 
     #[test]
