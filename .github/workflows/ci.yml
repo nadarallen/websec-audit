@@ -66,5 +66,5 @@ jobs:
       - name: Validate SARIF against official 2.1.0 schema
         run: |
           python3 -m venv .venv
-          .venv/bin/pip install --quiet check-jsonschema
+          .venv/bin/pip install --quiet check-jsonschema==0.40.0
           .venv/bin/check-jsonschema --schemafile https://json.schemastore.org/sarif-2.1.0.json websec.sarif

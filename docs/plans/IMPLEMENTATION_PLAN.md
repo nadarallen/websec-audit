@@ -312,6 +312,8 @@ All are `pub fn check(resp: &ResponseData) -> Vec<Finding>` unless stated otherw
 
 ## M8 — CI, lint and docs
 
+> **Pending live checks:** CI on GitHub runners (Linux, macOS, MSRV) and the live SARIF upload to GitHub Code Scanning are still to be verified.
+
 ### T8.1 Hygiene and quality gates in CI
 - **Files:** `scripts/hygiene.sh`, `.github/workflows/ci.yml`.
 - **Behaviour:** `hygiene.sh` uses `git grep -nE` and exits 1 on any match of: `YOUR[-]ORG|example-org|<owner>` (LP-B1); `/home/[a-z]|/Users/[A-Za-z]|C:\\\\Users` (LP-M6); `BEGIN [A-Z ]*PRIVATE KEY` outside `tests/`; `macos-13|ubuntu-20\.04` in `.github/` (LP-M4); e-mail addresses other than `noreply@…` and `security@…`. The script excludes itself and `docs/plans/` (which quotes the patterns). CI job `hygiene` runs it. Add a `sarif-schema` job that runs the binary against a local fixture server (or a recorded `TargetReport` in a test) and validates the result against the official schema (via the `jsonschema` test from T6.3, or `check-jsonschema` in CI).

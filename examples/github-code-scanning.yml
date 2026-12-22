@@ -23,7 +23,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
       - name: Install websec-audit
-        run: cargo install --git https://github.com/nadarallen/websec-audit --locked
+        # Tag v0.1.0 exists after M9.
+        run: cargo install --git https://github.com/nadarallen/websec-audit --tag v0.1.0 --locked
 
       - name: Run passive security audit
         run: |

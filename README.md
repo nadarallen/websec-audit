@@ -109,7 +109,7 @@ websec-audit --config examples/websec-audit.toml --list-rules
 websec-audit --list-rules
 ```
 
-Credentials in target URLs (`user:password@host`) are unsupported: they are rejected as invalid targets and are redacted from reports and error messages. Do not pass credentials on the command line or in configuration files.
+Credentials in target URLs (`user:password@host`) are unsupported: they are rejected as invalid targets. Standard and common mistyped URL forms (`scheme://`, `scheme:/`, `scheme;//`, `//`, `http//`, `https//`, and scheme-less `user:pass@host`) are redacted on a best-effort basis from reports and error messages; unusual malformed URLs may still echo credentials, so do not pass credentials on the command line or in configuration files.
 
 ### Exit codes
 
