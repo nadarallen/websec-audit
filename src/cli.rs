@@ -1,7 +1,7 @@
 //! Command-line interface, configuration merge, and exit-code handling.
 
 use std::fmt::Write as _;
-use std::io::IsTerminal;
+use std::io::{IsTerminal, Write as _};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -293,12 +293,24 @@ fn write_output(output: Option<&Path>, text: &str) -> std::io::Result<()> {
             std::fs::write(path, content)
         }
         None => {
+            let mut stdout = std::io::stdout().lock();
             if text.ends_with('\n') {
-                print!("{text}");
+                stdout.write_all(text.as_bytes())?;
             } else {
-                println!("{text}");
+                writeln!(stdout, "{text}")?;
             }
-            Ok(())
+            stdout.flush()
+        }
+    }
+}
+
+fn finish_output(res: std::io::Result<()>, success_code: i32) -> i32 {
+    match res {
+        Ok(()) => success_code,
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => success_code,
+        Err(e) => {
+            eprintln!("error: failed to write output: {e}");
+            2
         }
     }
 }
@@ -326,11 +338,7 @@ pub async fn run(cli: Cli) -> i32 {
 
     if settings.list_rules {
         let rendered = render_rules(settings.format, &settings.sarif_artifact);
-        if let Err(e) = write_output(settings.output.as_deref(), &rendered) {
-            eprintln!("error: failed to write output: {e}");
-            return 2;
-        }
-        return 0;
+        return finish_output(write_output(settings.output.as_deref(), &rendered), 0);
     }
 
     net::init_crypto();
@@ -346,12 +354,10 @@ pub async fn run(cli: Cli) -> i32 {
     }
 
     let rendered = render_reports(&reports, &settings);
-    if let Err(e) = write_output(settings.output.as_deref(), &rendered) {
-        eprintln!("error: failed to write output: {e}");
-        return 2;
-    }
-
-    exit_code(&reports, settings.fail_on)
+    finish_output(
+        write_output(settings.output.as_deref(), &rendered),
+        exit_code(&reports, settings.fail_on),
+    )
 }
 
 #[cfg(test)]

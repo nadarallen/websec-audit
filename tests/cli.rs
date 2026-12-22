@@ -213,3 +213,65 @@ fn userinfo_password_never_echoed() {
         }
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn stdout_write_failure_exits_2_without_panic() {
+    let full = std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .expect("/dev/full");
+    let output = std::process::Command::new(assert_cmd::cargo::cargo_bin!("websec-audit"))
+        .arg("--list-rules")
+        .stdout(full)
+        .output()
+        .expect("run binary");
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !stderr.contains("panicked"),
+        "unexpected panic on write error: {stderr}"
+    );
+}
+
+#[tokio::test]
+async fn broken_pipe_exits_with_scan_code_without_panic() {
+    let (reader, writer) = std::io::pipe().expect("create pipe");
+    drop(reader);
+    let list_out = std::process::Command::new(assert_cmd::cargo::cargo_bin!("websec-audit"))
+        .arg("--list-rules")
+        .stdout(writer)
+        .output()
+        .expect("run binary");
+    assert_eq!(list_out.status.code(), Some(0));
+    assert!(
+        list_out.stderr.is_empty(),
+        "expected quiet exit on broken pipe, got: {}",
+        String::from_utf8_lossy(&list_out.stderr)
+    );
+
+    let app = Router::new().route("/", get(|| async { (StatusCode::OK, "insecure") }));
+    let (_addr, base_url, server) = common::spawn_https_server(app).await;
+    let target = base_url.to_string();
+
+    let scan_out = tokio::task::spawn_blocking(move || {
+        let (reader, writer) = std::io::pipe().expect("create pipe");
+        drop(reader);
+        std::process::Command::new(assert_cmd::cargo::cargo_bin!("websec-audit"))
+            .args(["--fail-on", "high", &target])
+            .stdout(writer)
+            .output()
+            .expect("run binary")
+    })
+    .await
+    .expect("join blocking");
+
+    assert_eq!(scan_out.status.code(), Some(1));
+    assert!(
+        scan_out.stderr.is_empty(),
+        "expected quiet exit on broken pipe, got: {}",
+        String::from_utf8_lossy(&scan_out.stderr)
+    );
+
+    server.abort();
+}
