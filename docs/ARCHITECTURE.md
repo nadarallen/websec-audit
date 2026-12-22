@@ -38,11 +38,15 @@ Rules:
 | checks | `src/checks/{hsts,csp,headers,cookies,cors,leaks,redirect,securitytxt,tls}.rs` | Pure checks | model, rules |
 | net | `src/net.rs` | reqwest fetcher (manual redirects), security.txt fetch, TLS probe, crypto provider init | model, checks::tls (types), error |
 | scan | `src/scan.rs` | Target normalisation, orchestration, ignore filtering, dedupe | net, checks, model |
-| output | `src/output/{mod,table,json,sarif}.rs` | Renderers | model, rules |
-| config | `src/config.rs` | TOML config (`deny_unknown_fields`) | model |
+| output | `src/output/{mod,table,json,sarif}.rs` | Renderers | model, rules, scan |
+| config | `src/config.rs` | TOML config (`deny_unknown_fields`), `ConfigError` (thiserror) | model, rules, output |
 | cli | `src/cli.rs` | clap args, merge with config, run, exit code | everything |
-| error | `src/error.rs` | `ScanError`, `ConfigError` (thiserror) | — |
+| error | `src/error.rs` | `ScanError` (thiserror) | — |
 | bin | `src/main.rs` | `#[tokio::main]`, calls `cli::run`, maps to `ExitCode` | cli |
+
+Notes:
+- `ConfigError` lives in `src/config.rs` alongside `Config` (rather than `src/error.rs`), keeping TOML parse error dependencies local to `config`.
+- `output::sarif` depends on `scan::normalize_target` to normalize target strings in SARIF fingerprints.
 
 `src/lib.rs` re-exports the modules so integration tests can use the public API.
 
