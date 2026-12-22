@@ -75,16 +75,36 @@ fn bad_config_exits_2() {
     let cfg_path = dir.path().join("bad.toml");
     std::fs::write(&cfg_path, "unknown_key = 123\n").expect("write bad config");
 
-    cargo_bin_cmd!("websec-audit")
-        .args(["--config", cfg_path.to_str().expect("utf8 path")])
-        .assert()
-        .code(2);
+    let bad_out = cargo_bin_cmd!("websec-audit")
+        .args([
+            "--config",
+            cfg_path.to_str().expect("utf8 path"),
+            "https://example.com",
+        ])
+        .output()
+        .expect("run binary");
+    assert_eq!(bad_out.status.code(), Some(2));
+    let bad_stderr = String::from_utf8_lossy(&bad_out.stderr);
+    assert!(
+        bad_stderr.contains("unknown_key"),
+        "expected unknown_key in stderr: {bad_stderr}"
+    );
 
     let missing_path = dir.path().join("missing.toml");
-    cargo_bin_cmd!("websec-audit")
-        .args(["--config", missing_path.to_str().expect("utf8 path")])
-        .assert()
-        .code(2);
+    let missing_out = cargo_bin_cmd!("websec-audit")
+        .args([
+            "--config",
+            missing_path.to_str().expect("utf8 path"),
+            "https://example.com",
+        ])
+        .output()
+        .expect("run binary");
+    assert_eq!(missing_out.status.code(), Some(2));
+    let missing_stderr = String::from_utf8_lossy(&missing_out.stderr);
+    assert!(
+        missing_stderr.contains("missing.toml"),
+        "expected missing.toml in stderr: {missing_stderr}"
+    );
 }
 
 #[tokio::test]
