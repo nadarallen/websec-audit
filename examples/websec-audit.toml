@@ -1,0 +1,22 @@
+# Example configuration for websec-audit
+
+# Targets to audit sequentially (bare hosts default to https://)
+targets = [
+    "example.com",
+    "https://www.example.com/",
+]
+
+# Exit 1 if any finding has severity >= fail_on (info, low, medium, high, critical)
+fail_on = "high"
+
+# Output format: table, json, or sarif
+format = "table"
+
+# Per-request and TLS probe timeout in seconds (must be > 0)
+timeout_secs = 10
+
+# Rule IDs or rule families to ignore (exact ID or family prefix at '-' boundary)
+ignore = [
+    "WSA-HDR-007",
+    "WSA-CORS",
+]

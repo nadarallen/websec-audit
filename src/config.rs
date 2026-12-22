@@ -1,1 +1,122 @@
 //! TOML configuration parsing and loading.
+
+use std::path::Path;
+
+use serde::Deserialize;
+
+use crate::model::Severity;
+use crate::output::Format;
+
+/// Errors returned when loading, parsing, or validating configuration and CLI options.
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    /// Failed to read the configuration file from disk.
+    #[error("failed to read config file '{path}': {source}")]
+    Io {
+        /// Path that could not be read.
+        path: String,
+        /// Underlying I/O error.
+        #[source]
+        source: std::io::Error,
+    },
+    /// Failed to parse TOML configuration.
+    #[error("invalid config TOML: {0}")]
+    Parse(#[from] toml::de::Error),
+    /// Configuration or CLI argument validation failed.
+    #[error("{0}")]
+    Invalid(String),
+}
+
+/// Configuration loaded from a TOML file (`--config`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Default)]
+#[serde(deny_unknown_fields, default)]
+pub struct Config {
+    /// Target hosts or URLs to scan when none are provided on the CLI.
+    pub targets: Vec<String>,
+    /// Minimum severity that causes exit code 1.
+    pub fail_on: Option<Severity>,
+    /// Output format override.
+    pub format: Option<Format>,
+    /// Per-request and TLS probe timeout in seconds (must be > 0).
+    pub timeout_secs: Option<u64>,
+    /// Rule IDs or family prefixes (`WSA-XXX`) to ignore.
+    pub ignore: Vec<String>,
+}
+
+/// Parses and validates TOML configuration text.
+pub fn parse(text: &str) -> Result<Config, ConfigError> {
+    let cfg: Config = toml::from_str(text)?;
+    if cfg.timeout_secs == Some(0) {
+        return Err(ConfigError::Invalid(
+            "timeout_secs must be greater than 0".to_string(),
+        ));
+    }
+    Ok(cfg)
+}
+
+/// Loads, parses, and validates a TOML configuration file from disk.
+pub fn load(path: &Path) -> Result<Config, ConfigError> {
+    let text = std::fs::read_to_string(path).map_err(|source| ConfigError::Io {
+        path: path.display().to_string(),
+        source,
+    })?;
+    parse(&text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_full_example() {
+        let example = include_str!("../examples/websec-audit.toml");
+        let cfg = parse(example).expect("example config should parse");
+        assert_eq!(
+            cfg.targets,
+            vec![
+                "example.com".to_string(),
+                "https://www.example.com/".to_string(),
+            ]
+        );
+        assert_eq!(cfg.fail_on, Some(Severity::High));
+        assert_eq!(cfg.format, Some(Format::Table));
+        assert_eq!(cfg.timeout_secs, Some(10));
+        assert_eq!(
+            cfg.ignore,
+            vec!["WSA-HDR-007".to_string(), "WSA-CORS".to_string()]
+        );
+    }
+
+    #[test]
+    fn unknown_key_rejected() {
+        let err = parse("bogus = true\n").expect_err("unknown key must fail");
+        assert!(matches!(err, ConfigError::Parse(_)));
+    }
+
+    #[test]
+    fn bad_severity_rejected() {
+        let err = parse("fail_on = \"extreme\"\n").expect_err("bad severity must fail");
+        assert!(matches!(err, ConfigError::Parse(_)));
+    }
+
+    #[test]
+    fn empty_file_is_default() {
+        let cfg = parse("").expect("empty config should parse as default");
+        assert_eq!(cfg, Config::default());
+    }
+
+    #[test]
+    fn timeout_zero_rejected() {
+        let err = parse("timeout_secs = 0\n").expect_err("zero timeout must fail");
+        assert!(matches!(err, ConfigError::Invalid(_)));
+    }
+
+    #[test]
+    fn severity_case_insensitive_in_config() {
+        let cfg = parse("fail_on = \"High\"\n").expect("mixed-case severity must parse");
+        assert_eq!(cfg.fail_on, Some(Severity::High));
+
+        let cfg_upper = parse("fail_on = \"CRITICAL\"\n").expect("uppercase severity must parse");
+        assert_eq!(cfg_upper.fail_on, Some(Severity::Critical));
+    }
+}
