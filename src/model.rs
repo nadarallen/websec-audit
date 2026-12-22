@@ -64,9 +64,6 @@ fn try_redact_valid_url(s: &str) -> Option<String> {
     if !s[..scheme_sep].eq_ignore_ascii_case(url.scheme()) {
         return None;
     }
-    if url.username().is_empty() && url.password().is_none() {
-        return Some(s.to_string());
-    }
     let after_sep = scheme_sep + 3;
     let auth_start = s[after_sep..]
         .find(|c| c != '/' && c != '\\')
@@ -74,6 +71,14 @@ fn try_redact_valid_url(s: &str) -> Option<String> {
     let auth_end = s[auth_start..]
         .find(['/', '\\', '?', '#'])
         .map_or(s.len(), |off| auth_start + off);
+    // A delimiter inside the password (`https://u:/PW@host`) ends the parsed
+    // authority early; leave such input to the conservative token rule.
+    if s[auth_start..auth_end].ends_with(':') && contains_at_or_pct40(&s[auth_end..]) {
+        return None;
+    }
+    if url.username().is_empty() && url.password().is_none() {
+        return Some(s.to_string());
+    }
     let rel_at = s[auth_start..auth_end].rfind('@')?;
     Some(format!(
         "{}[REDACTED]@{}",
@@ -722,6 +727,10 @@ mod tests {
             r#"targets = ["u:hunter2@h" "https;//x"]"#,
             r#"targets = ["http//a:b@h", "u:hunter2@h2"]"#,
             "u:hunter2,http//@host",
+            "https://u:/hunter2@host",
+            "http://u:/hunter2@host",
+            "https://u:?hunter2@host",
+            "https://u:#hunter2@host",
             "u:hunter2=http//@host",
             "u:hunter2 https;//x@host",
             "u:x,hunter2;/@host",
