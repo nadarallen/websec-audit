@@ -187,3 +187,29 @@ async fn no_color_env_disables_ansi() {
 
     server.abort();
 }
+
+#[test]
+fn userinfo_password_never_echoed() {
+    for target in [
+        "http://alice:hunter2@127.0.0.1:1/",
+        "http://alice:hunter2@127.0.0.1:99999/",
+        "alice:hunter2@127.0.0.1",
+    ] {
+        for format in ["table", "json", "sarif"] {
+            let out = cargo_bin_cmd!("websec-audit")
+                .args(["--format", format, target])
+                .output()
+                .expect("run binary");
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                !stdout.contains("hunter2") && !stdout.contains("alice"),
+                "{format} leaks userinfo for {target}: {stdout}"
+            );
+            assert!(
+                !stderr.contains("hunter2") && !stderr.contains("alice"),
+                "{format} stderr leaks userinfo for {target}: {stderr}"
+            );
+        }
+    }
+}
