@@ -148,4 +148,21 @@ mod tests {
             assert!(matches!(err, ConfigError::Invalid(_)), "{bad}: {err}");
         }
     }
+
+    #[test]
+    fn format_case_insensitive_in_config() {
+        let json = parse("format = \"JSON\"\n").expect("uppercase format must parse");
+        assert_eq!(json.format, Some(Format::Json));
+
+        let sarif = parse("format = \"Sarif\"\n").expect("mixed-case format must parse");
+        assert_eq!(sarif.format, Some(Format::Sarif));
+
+        let table = parse("format = \"table\"\n").expect("lowercase format must parse");
+        assert_eq!(table.format, Some(Format::Table));
+
+        assert!(matches!(
+            parse("format = \"xml\"\n"),
+            Err(ConfigError::Parse(_))
+        ));
+    }
 }
