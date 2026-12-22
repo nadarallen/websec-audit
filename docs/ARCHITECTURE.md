@@ -157,7 +157,7 @@ Expiry rule (LP-M2): let `total = not_after - not_before` and `left = not_after 
 - IDs are `WSA-<FAMILY>-<NNN>`. Families: `HSTS`, `CSP`, `HDR`, `COOKIE`, `TLS`, `CORS`, `LEAK`, `SECTXT`.
 - The catalogue is the single source of truth for `--list-rules`, finding metadata and SARIF `tool.driver.rules`.
 - A rule id is never reused for a different meaning. A retired rule stays in the catalogue, marked deprecated.
-- `--ignore X` matches a rule id exactly, or a family prefix at a `-` boundary (`WSA-CORS` matches `WSA-CORS-001`, not `WSA-CORSX-001`). Matching is case-insensitive.
+- `--ignore X` matches a rule id exactly, or a family prefix at a `-` boundary (`WSA-CORS` matches `WSA-CORS-001`, not `WSA-CORSX-001`). Matching is case-insensitive. Unknown rule IDs or family prefixes in `--ignore` or config `ignore` are rejected as usage/configuration errors (exit 2).
 - **Per-finding severity overrides** are allowed only where the catalogue documents them in the rule's `fix`/title (for example COOKIE-001/002 escalate to Medium for session-like names). Prefer separate rule ids when the SARIF badge severity matters (LP-m14).
 - **Deduplication:** within one target, findings with the same `(rule_id, key)` collapse to one (keep the highest severity). This removes duplicate cookie findings across redirect hops.
 - **Sort order:** severity descending, then rule id, then key.
