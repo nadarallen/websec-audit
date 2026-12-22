@@ -54,6 +54,7 @@ websec-audit https://example.com https://api.example.com --fail-on medium
 websec-audit https://example.com --format sarif --output websec.sarif
 
 # planned: JSON, ignoring one rule and one whole rule family
+# (unknown rule IDs or family prefixes are rejected with exit code 2)
 websec-audit example.com --format json --ignore WSA-HDR-006 --ignore WSA-SECTXT
 
 # planned: targets and settings from a TOML file
