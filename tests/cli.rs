@@ -427,3 +427,40 @@ fn invalid_sarif_artifact_exits_2() {
             .code(2);
     }
 }
+
+#[test]
+fn readme_rule_ids_exist() {
+    let readme = include_str!("../README.md");
+    let bytes = readme.as_bytes();
+    let mut found = Vec::new();
+
+    for (start, _) in readme.match_indices("WSA-") {
+        let mut idx = start + 4;
+        let fam_start = idx;
+        while idx < bytes.len() && bytes[idx].is_ascii_uppercase() {
+            idx += 1;
+        }
+        if idx == fam_start || idx >= bytes.len() || bytes[idx] != b'-' {
+            continue;
+        }
+        idx += 1;
+        let num_start = idx;
+        while idx < bytes.len() && bytes[idx].is_ascii_digit() {
+            idx += 1;
+        }
+        if idx - num_start == 3 && !bytes.get(idx).is_some_and(u8::is_ascii_alphanumeric) {
+            found.push(&readme[start..idx]);
+        }
+    }
+
+    assert!(
+        !found.is_empty(),
+        "expected README.md to mention at least one rule ID"
+    );
+    for id in found {
+        assert!(
+            websec_audit::rules::by_id(id).is_some(),
+            "README.md references unknown rule ID: {id}"
+        );
+    }
+}
