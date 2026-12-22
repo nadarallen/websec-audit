@@ -1,31 +1,64 @@
 //! TOML configuration parsing and loading.
 
+use std::fmt;
 use std::path::Path;
 
 use serde::Deserialize;
 
-use crate::model::{Severity, sanitize};
+use crate::model::{Severity, redact_userinfo, sanitize};
 use crate::output::Format;
 use crate::rules::{self, RULES};
 
 /// Errors returned when loading, parsing, or validating configuration and CLI options.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug)]
 pub enum ConfigError {
     /// Failed to read the configuration file from disk.
-    #[error("failed to read config file '{path}': {source}")]
     Io {
         /// Path that could not be read.
         path: String,
         /// Underlying I/O error.
-        #[source]
         source: std::io::Error,
     },
     /// Failed to parse TOML configuration.
-    #[error("invalid config TOML: {0}")]
-    Parse(#[from] toml::de::Error),
+    Parse(toml::de::Error),
     /// Configuration or CLI argument validation failed.
-    #[error("{0}")]
     Invalid(String),
+}
+
+impl fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io { path, source } => write!(
+                f,
+                "failed to read config file '{}': {source}",
+                redact_userinfo(path)
+            ),
+            Self::Parse(err) => {
+                write!(
+                    f,
+                    "invalid config TOML: {}",
+                    redact_userinfo(&err.to_string())
+                )
+            }
+            Self::Invalid(msg) => f.write_str(&redact_userinfo(msg)),
+        }
+    }
+}
+
+impl std::error::Error for ConfigError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io { source, .. } => Some(source),
+            Self::Parse(err) => Some(err),
+            Self::Invalid(_) => None,
+        }
+    }
+}
+
+impl From<toml::de::Error> for ConfigError {
+    fn from(err: toml::de::Error) -> Self {
+        Self::Parse(err)
+    }
 }
 
 /// Configuration loaded from a TOML file (`--config`).
@@ -164,5 +197,13 @@ mod tests {
             parse("format = \"xml\"\n"),
             Err(ConfigError::Parse(_))
         ));
+    }
+
+    #[test]
+    fn parse_error_redacts_credentials() {
+        let err = parse("targets = [\"http://alice:hunter2@h/\" \"x\"]\n")
+            .expect_err("syntax error must fail");
+        let msg = err.to_string();
+        assert!(!msg.contains("hunter2") && !msg.contains("alice"), "{msg}");
     }
 }
