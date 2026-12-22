@@ -335,6 +335,10 @@ fn redaction_no_regression_vs_main() {
         "u:hunter2,ab;/@127.0.0.1:1",
         "u:hunter2(http//x@127.0.0.1:1",
         r#"u:"hunter2"@127.0.0.1:1"#,
+        r#"u:1/"hunter2@127.0.0.1:1"#,
+        r#"a/u:"hunter2@127.0.0.1:1"#,
+        r#"u:'hunter2 "@127.0.0.1:1"#,
+        r#"u:'hunter2""@127.0.0.1:1"#,
     ] {
         for format in ["table", "json", "sarif"] {
             let out = cargo_bin_cmd!("websec-audit")
