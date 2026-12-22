@@ -1,4 +1,14 @@
+mod common;
+
 use assert_cmd::cargo::cargo_bin_cmd;
+use axum::Router;
+use axum::http::StatusCode;
+use axum::routing::get;
+use serde_json::Value;
+use tempfile::TempDir;
+use tokio::net::TcpListener;
+
+use websec_audit::rules::RULES;
 
 #[test]
 fn binary_runs() {
@@ -19,4 +29,161 @@ fn binary_runs() {
         env!("CARGO_PKG_REPOSITORY"),
         "https://github.com/nadarallen/websec-audit"
     );
+}
+
+#[test]
+fn list_rules_exits_0_and_lists_ids() {
+    let table_out = cargo_bin_cmd!("websec-audit")
+        .arg("--list-rules")
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let table_str = String::from_utf8(table_out).expect("valid UTF-8");
+    for rule in RULES {
+        assert!(
+            table_str.contains(rule.id),
+            "table --list-rules missing rule {}",
+            rule.id
+        );
+    }
+
+    let json_out = cargo_bin_cmd!("websec-audit")
+        .args(["--list-rules", "--format", "json"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let parsed: Value = serde_json::from_slice(&json_out).expect("valid JSON");
+    let arr = parsed.as_array().expect("JSON rules array");
+    assert_eq!(arr.len(), RULES.len());
+}
+
+#[test]
+fn bad_flag_exits_2() {
+    cargo_bin_cmd!("websec-audit")
+        .arg("--no-such-flag")
+        .assert()
+        .code(2);
+}
+
+#[test]
+fn bad_config_exits_2() {
+    let dir = TempDir::new().expect("tempdir");
+    let cfg_path = dir.path().join("bad.toml");
+    std::fs::write(&cfg_path, "unknown_key = 123\n").expect("write bad config");
+
+    cargo_bin_cmd!("websec-audit")
+        .args(["--config", cfg_path.to_str().expect("utf8 path")])
+        .assert()
+        .code(2);
+
+    let missing_path = dir.path().join("missing.toml");
+    cargo_bin_cmd!("websec-audit")
+        .args(["--config", missing_path.to_str().expect("utf8 path")])
+        .assert()
+        .code(2);
+}
+
+#[tokio::test]
+async fn json_output_to_file() {
+    let app = Router::new().route("/", get(|| async { (StatusCode::OK, "ok") }));
+    let (_addr, base_url, server) = common::spawn_http_server(app).await;
+
+    let dir = TempDir::new().expect("tempdir");
+    let out_path = dir.path().join("report.json");
+    let out_str = out_path.to_str().expect("utf8 path").to_string();
+    let target = base_url.to_string();
+
+    let output = tokio::task::spawn_blocking(move || {
+        cargo_bin_cmd!("websec-audit")
+            .args(["--format", "json", "--output", &out_str, &target])
+            .output()
+            .expect("run binary")
+    })
+    .await
+    .expect("join blocking");
+
+    assert_eq!(output.status.code(), Some(0));
+    let raw = std::fs::read_to_string(&out_path).expect("read output json");
+    let val: Value = serde_json::from_str(&raw).expect("valid JSON");
+    assert_eq!(val["tool"], "websec-audit");
+    let findings = val["reports"][0]["findings"]
+        .as_array()
+        .expect("findings array");
+    assert!(!findings.is_empty());
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn fail_on_high_exits_1_on_bad_server() {
+    // Self-signed HTTPS server triggers WSA-TLS-003 (High) among other findings.
+    let app = Router::new().route("/", get(|| async { (StatusCode::OK, "insecure") }));
+    let (_addr, base_url, server) = common::spawn_https_server(app).await;
+    let target = base_url.to_string();
+
+    let output = tokio::task::spawn_blocking(move || {
+        cargo_bin_cmd!("websec-audit")
+            .args(["--fail-on", "high", &target])
+            .output()
+            .expect("run binary")
+    })
+    .await
+    .expect("join blocking");
+
+    assert_eq!(output.status.code(), Some(1));
+    let stdout = String::from_utf8(output.stdout).expect("valid UTF-8");
+    assert!(stdout.contains("WSA-TLS-003"));
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn unreachable_target_exits_3() {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind ephemeral port");
+    let port = listener.local_addr().expect("local_addr").port();
+    drop(listener);
+
+    let target = format!("http://127.0.0.1:{port}/");
+    let code = tokio::task::spawn_blocking(move || {
+        cargo_bin_cmd!("websec-audit")
+            .args(["--timeout", "2", &target])
+            .output()
+            .expect("run binary")
+            .status
+            .code()
+    })
+    .await
+    .expect("join blocking");
+
+    assert_eq!(code, Some(3));
+}
+
+#[tokio::test]
+async fn no_color_env_disables_ansi() {
+    let app = Router::new().route("/", get(|| async { (StatusCode::OK, "ok") }));
+    let (_addr, base_url, server) = common::spawn_http_server(app).await;
+    let target = base_url.to_string();
+
+    let output = tokio::task::spawn_blocking(move || {
+        cargo_bin_cmd!("websec-audit")
+            .env("NO_COLOR", "1")
+            .args(["--color", "auto", &target])
+            .output()
+            .expect("run binary")
+    })
+    .await
+    .expect("join blocking");
+
+    assert_eq!(output.status.code(), Some(0));
+    let stdout = String::from_utf8(output.stdout).expect("valid UTF-8");
+    assert!(!stdout.contains('\x1b'));
+    assert!(stdout.contains("WSA-TLS-001"));
+
+    server.abort();
 }

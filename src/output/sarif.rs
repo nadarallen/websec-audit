@@ -172,11 +172,19 @@ fn build_rule(rule: &Rule) -> SarifRule {
     }
 }
 
+fn normalized_fingerprint_target(target: &str) -> String {
+    let clean = sanitize(target);
+    match crate::scan::normalize_target(&clean) {
+        Ok(url) => sanitize(url.as_str()),
+        Err(_) => clean,
+    }
+}
+
 fn fingerprint(target: &str, f: &Finding) -> String {
-    let clean_target = sanitize(target);
+    let norm_target = normalized_fingerprint_target(target);
     let clean_key = sanitize(&f.key);
     let mut hasher = Sha256::new();
-    hasher.update(clean_target.as_bytes());
+    hasher.update(norm_target.as_bytes());
     hasher.update(b"|");
     hasher.update(f.rule_id.as_bytes());
     hasher.update(b"|");
@@ -438,6 +446,17 @@ mod tests {
             fingerprint("https://example.test/", &f1),
             fingerprint("https://example.test/", &f2)
         );
+    }
+
+    #[test]
+    fn fingerprint_same_for_equivalent_target_forms() {
+        let f = rules::HSTS_MISSING
+            .finding("Missing HSTS")
+            .with_key("example.test");
+        let base = fingerprint("https://example.test/", &f);
+        assert_eq!(fingerprint("example.test", &f), base);
+        assert_eq!(fingerprint("https://example.test", &f), base);
+        assert_eq!(fingerprint("HTTPS://EXAMPLE.TEST:443/", &f), base);
     }
 
     #[test]
