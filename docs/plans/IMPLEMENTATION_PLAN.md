@@ -25,7 +25,7 @@ This is the build handoff. Work **milestone by milestone, task by task, in order
 - [x] **M6 Output**: [x] T6.1 [x] T6.2 [x] T6.3
 - [x] **M7 CLI and config**: [x] T7.1 [x] T7.2 [x] T7.3
 - [x] **M8 CI, lint and docs**: [x] T8.1 [x] T8.2 [x] T8.3
-- [ ] **M9 Release**: [ ] T9.1 [ ] T9.2
+- [ ] **M9 Release**: [x] T9.1 [ ] T9.2
 
 10 milestones (M0–M9), 29 tasks.
 
@@ -336,15 +336,16 @@ All are `pub fn check(resp: &ResponseData) -> Vec<Finding>` unless stated otherw
 ## M9 — Release (GitHub Releases only; no crates.io)
 
 ### T9.1 Release workflow
-- **Files:** `.github/workflows/release.yml`.
-- **Behaviour:** trigger on `push: tags: ["v*"]` and `workflow_dispatch`. A `test` job (`cargo test --locked`) gates `build`. Build matrix:
+- **Files:** `.github/workflows/release.yml`, `.github/workflows/ci.yml`, `scripts/hygiene.sh`.
+- **Behaviour:** trigger on `push: tags: ["v*"]` and `workflow_dispatch`. A `test` job (`cargo test --locked`, plus non-prerelease tag check against `Cargo.toml` version) gates `build`. Build matrix (`fail-fast: false`):
   - `ubuntu-latest` → `x86_64-unknown-linux-gnu`
   - `macos-latest` → `aarch64-apple-darwin`
-  - `macos-latest` → `x86_64-apple-darwin` (cross-compiled; add the target via `dtolnay/rust-toolchain` `targets:`)
+  - `macos-26-intel` → `x86_64-apple-darwin` (native build)
 
-  Package `websec-audit-<tag>-<target>.tar.gz` with the binary, README and both licences, plus a `.sha256`. The `publish` job runs `if: ${{ !cancelled() && needs.build.result != 'skipped' }}` and uses `softprops/action-gh-release` (current major) with `generate_release_notes: true`. `permissions: contents: write` only on publish. Optional: `aarch64-unknown-linux-gnu` via `cross`.
-- **Tests:** `bash scripts/hygiene.sh` (no retired runners); `actionlint` if available.
-- **Acceptance / DoD:** the workflow file passes `actionlint` (or a careful review); no retired runner images.
+  Smoke-run `--version` and `--list-rules` on each built binary, then package `websec-audit-<tag>-<target>.tar.gz` with the binary, README and both licences, plus a `.sha256`. The `publish` job uses plain `needs: build`, runs only on `startsWith(github.ref, 'refs/tags/v')` (`workflow_dispatch` is a build-only dry run), and uses `softprops/action-gh-release` (SHA-pinned) with `prerelease: ${{ contains(github.ref_name, '-') }}`, `fail_on_unmatched_files: true`, and `generate_release_notes: true`. Workflow-level `permissions: contents: read`; `contents: write` only on `publish`; no `rust-cache` in `release.yml`. All actions in `ci.yml` and `release.yml` are SHA-pinned, and `ci.yml`'s gating `test` job runs `cargo-audit` 0.23.0.
+- **Tests:** `bash scripts/hygiene.sh` (including `macos-14` retired-runner check); `actionlint` if available.
+- **Acceptance / DoD:** the workflow files pass `actionlint` (or YAML validation + careful review); no retired runner images.
+- **Pending live checks:** `release.yml` and the updated `ci.yml` have not yet run on GitHub Actions (exercised in T9.2).
 
 ### T9.2 First release
 - **Files:** `Cargo.toml` (version), a `CHANGELOG.md` entry.

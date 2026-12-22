@@ -27,7 +27,8 @@ report_matches() {
 }
 
 # 1. Placeholder repository owners (LP-B1).
-matches=$(run_git_grep 'YOUR[-]ORG|example-org|<owner>' -- "${excludes[@]}")
+# m9-release-preflight.md uses repos/<owner>/<repo> as a GitHub API URL template.
+matches=$(run_git_grep 'YOUR[-]ORG|example-org|<owner>' -- "${excludes[@]}" ':!docs/research/m9-release-preflight.md')
 report_matches "placeholder owner" "$matches"
 
 # 2. Personal home paths (LP-M6).
@@ -39,7 +40,7 @@ matches=$(run_git_grep 'BEGIN [A-Z ]*PRIVATE KEY' -- "${excludes[@]}" ':!tests/'
 report_matches "private key header" "$matches"
 
 # 4. Retired GitHub Actions runners (LP-M4).
-matches=$(run_git_grep 'macos-13|ubuntu-20\.04' -- '.github/')
+matches=$(run_git_grep 'macos-13|macos-14|ubuntu-20\.04' -- '.github/')
 report_matches "retired CI runner" "$matches"
 
 # 5. E-mail addresses other than noreply@, security@, and RFC 2606 test/example domains.
