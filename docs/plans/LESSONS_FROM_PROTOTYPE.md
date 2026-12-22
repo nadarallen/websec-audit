@@ -43,7 +43,7 @@ Each item below is a **must avoid** (what went wrong) plus a **must test** (the 
 
 ### LP-M4 — Release workflow targeted a retired runner
 - **Must avoid:** `macos-13` in the release matrix. GitHub retired that image in December 2025; the job never gets a runner, and because `publish` needs `build`, no release is ever created.
-- **Design:** `x86_64-apple-darwin` cross-built on `macos-latest` (arm64), or on a currently supported Intel image. Let `publish` run when at least one build succeeded.
+- **Design:** `x86_64-apple-darwin` cross-built on `macos-latest` (arm64), or on a currently supported Intel image. `publish` uses plain `needs: build` (decided in M9: a failed target must never produce a partial release), and the build matrix sets `fail-fast: false`.
 - **Must test** (T9.2): run the release workflow via `workflow_dispatch` or a throwaway `v0.0.0-rc.1` tag before the first real tag; all three artifacts plus `.sha256` files must be attached. Delete the rc release afterwards. Add a CI hygiene check that greps workflow files for `macos-13` and `ubuntu-20.04`.
 
 ### LP-M5 — Terminal-escape injection through table output
