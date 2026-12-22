@@ -1,0 +1,38 @@
+# Example GitHub Actions workflow for passive web-security auditing with Code Scanning.
+# Copy to .github/workflows/websec-audit.yml in your repository and replace
+# https://example.com with the site(s) you own or are authorised to scan.
+
+name: Web Security Audit
+
+on:
+  schedule:
+    # Weekly on Monday at 06:00 UTC.
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install websec-audit
+        run: cargo install --git https://github.com/nadarallen/websec-audit --locked
+
+      - name: Run passive security audit
+        run: |
+          websec-audit https://example.com \
+            --format sarif \
+            --output websec.sarif \
+            --sarif-artifact README.md
+
+      - name: Upload SARIF to GitHub Code Scanning
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: websec.sarif

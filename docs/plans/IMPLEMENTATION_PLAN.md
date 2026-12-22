@@ -24,7 +24,7 @@ This is the build handoff. Work **milestone by milestone, task by task, in order
 - [x] **M5 Network and scan orchestration**: [x] T5.1 [x] T5.2 [x] T5.3
 - [x] **M6 Output**: [x] T6.1 [x] T6.2 [x] T6.3
 - [x] **M7 CLI and config**: [x] T7.1 [x] T7.2 [x] T7.3
-- [ ] **M8 CI, lint and docs**: [x] T8.1 [ ] T8.2 [ ] T8.3
+- [ ] **M8 CI, lint and docs**: [x] T8.1 [x] T8.2 [ ] T8.3
 - [ ] **M9 Release**: [ ] T9.1 [ ] T9.2
 
 10 milestones (M0–M9), 29 tasks.
