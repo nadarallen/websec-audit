@@ -296,13 +296,13 @@ fn config_error_redacts_target_credentials() {
 #[cfg(target_os = "linux")]
 #[test]
 fn stdout_write_failure_exits_2_without_panic() {
-    let full = std::fs::OpenOptions::new()
+    let full_out = std::fs::OpenOptions::new()
         .write(true)
         .open("/dev/full")
         .expect("/dev/full");
     let output = std::process::Command::new(assert_cmd::cargo::cargo_bin!("websec-audit"))
         .arg("--list-rules")
-        .stdout(full)
+        .stdout(full_out)
         .output()
         .expect("run binary");
     assert_eq!(output.status.code(), Some(2));
@@ -311,6 +311,22 @@ fn stdout_write_failure_exits_2_without_panic() {
         !stderr.contains("panicked"),
         "unexpected panic on write error: {stderr}"
     );
+
+    let full_out2 = std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .expect("/dev/full");
+    let full_err2 = std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .expect("/dev/full");
+    let status = std::process::Command::new(assert_cmd::cargo::cargo_bin!("websec-audit"))
+        .arg("--list-rules")
+        .stdout(full_out2)
+        .stderr(full_err2)
+        .status()
+        .expect("run binary");
+    assert_eq!(status.code(), Some(2));
 }
 
 #[tokio::test]

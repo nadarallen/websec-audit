@@ -315,12 +315,18 @@ fn write_output(output: Option<&Path>, text: &str) -> std::io::Result<()> {
     }
 }
 
+fn write_stderr_error(msg: &str) {
+    let mut stderr = std::io::stderr().lock();
+    let _ = writeln!(stderr, "error: {msg}");
+    let _ = stderr.flush();
+}
+
 fn finish_output(res: std::io::Result<()>, success_code: i32) -> i32 {
     match res {
         Ok(()) => success_code,
         Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => success_code,
         Err(e) => {
-            eprintln!("error: failed to write output: {e}");
+            write_stderr_error(&format!("failed to write output: {e}"));
             2
         }
     }
@@ -332,7 +338,7 @@ pub async fn run(cli: Cli) -> i32 {
         Some(path) => match config::load(path) {
             Ok(c) => c,
             Err(e) => {
-                eprintln!("error: {e}");
+                write_stderr_error(&e.to_string());
                 return 2;
             }
         },
@@ -342,7 +348,7 @@ pub async fn run(cli: Cli) -> i32 {
     let settings = match merge(&cli, cfg) {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("error: {e}");
+            write_stderr_error(&e.to_string());
             return 2;
         }
     };
