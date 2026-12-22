@@ -448,24 +448,6 @@ pub fn family(id: &str) -> &str {
     }
 }
 
-/// Returns `true` if `rule_id` matches `pattern` exactly or as a family prefix at a `-` boundary (case-insensitive).
-pub fn matches_ignore(rule_id: &str, pattern: &str) -> bool {
-    let pat = pattern.trim();
-    if pat.is_empty() {
-        return false;
-    }
-    let rule_lower = rule_id.to_ascii_lowercase();
-    let pat_lower = pat.to_ascii_lowercase();
-    rule_lower == pat_lower
-        || (rule_lower.starts_with(&pat_lower)
-            && rule_lower.as_bytes().get(pat_lower.len()) == Some(&b'-'))
-}
-
-/// Returns `true` if `rule_id` matches any entry in `ignore`.
-pub fn is_ignored(rule_id: &str, ignore: &[String]) -> bool {
-    ignore.iter().any(|pat| matches_ignore(rule_id, pat))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -545,12 +527,12 @@ mod tests {
     #[test]
     fn ignore_family_respects_dash_boundary() {
         let ignore = vec!["WSA-CORS".to_string()];
-        assert!(is_ignored("WSA-CORS-001", &ignore));
-        assert!(is_ignored("wsa-cors-002", &ignore));
-        assert!(!is_ignored("WSA-CORSX-001", &ignore));
+        assert!(crate::scan::is_ignored("WSA-CORS-001", &ignore));
+        assert!(crate::scan::is_ignored("wsa-cors-002", &ignore));
+        assert!(!crate::scan::is_ignored("WSA-CORSX-001", &ignore));
 
         let lower_ignore = vec!["wsa-hsts-001".to_string()];
-        assert!(is_ignored("WSA-HSTS-001", &lower_ignore));
-        assert!(!is_ignored("WSA-HSTS-002", &lower_ignore));
+        assert!(crate::scan::is_ignored("WSA-HSTS-001", &lower_ignore));
+        assert!(!crate::scan::is_ignored("WSA-HSTS-002", &lower_ignore));
     }
 }

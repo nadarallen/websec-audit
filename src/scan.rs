@@ -82,7 +82,8 @@ pub fn is_ignored(rule_id: &str, ignore: &[String]) -> bool {
         let pat_lower = pattern.trim().to_ascii_lowercase();
         !pat_lower.is_empty()
             && (rule_lower == pat_lower
-                || (rule_lower.starts_with(&pat_lower)
+                || (pat_lower.contains('-')
+                    && rule_lower.starts_with(&pat_lower)
                     && rule_lower.as_bytes().get(pat_lower.len()) == Some(&b'-')))
     })
 }
@@ -344,6 +345,11 @@ mod tests {
         let ignore = vec!["WSA-CORS".to_string()];
         assert!(is_ignored("WSA-CORS-001", &ignore));
         assert!(!is_ignored("WSA-CORSX-001", &ignore));
+    }
+
+    #[test]
+    fn bare_prefix_is_not_a_family() {
+        assert!(!is_ignored("WSA-CORS-001", &["WSA".to_string()]));
     }
 
     #[test]
