@@ -206,22 +206,27 @@ fn redact_line(line: &str) -> String {
     let mut cursor = 0;
 
     while let Some((sep_start, sep_end)) = find_scheme_sep(line, cursor) {
-        out.push_str(&line[cursor..sep_end]);
+        out.push_str(&redact_quoted_or_raw(&line[cursor..sep_start]));
+        out.push_str(&line[sep_start..sep_end]);
         let quote = (sep_start > 0)
             .then(|| line.as_bytes()[sep_start - 1])
             .filter(|&b| matches!(b, b'"' | b'\''))
             .map(|b| b as char);
-        let bound = quote
-            .and_then(|q| line[sep_end..].find(q).map(|p| sep_end + p))
-            .unwrap_or(line.len());
-        out.push_str(&redact_authority_tail(&line[sep_end..bound]));
-        cursor = bound;
+        if let Some((q, q_pos)) =
+            quote.and_then(|q| line[sep_end..].find(q).map(|p| (q, sep_end + p)))
+        {
+            out.push_str(&redact_authority_tail(&line[sep_end..q_pos]));
+            out.push(q);
+            cursor = q_pos + 1;
+        } else {
+            out.push_str(&redact_authority_tail(&line[sep_end..]));
+            cursor = line.len();
+        }
     }
 
-    if cursor == 0 {
-        return redact_quoted_or_raw(line);
+    if cursor < line.len() {
+        out.push_str(&redact_quoted_or_raw(&line[cursor..]));
     }
-    out.push_str(&line[cursor..]);
     out
 }
 
@@ -769,6 +774,28 @@ mod tests {
             redact_userinfo("https://example.com/http//foo@bar"),
             "https://example.com/http//foo@bar"
         );
+    }
+
+    #[test]
+    fn redaction_no_regression_vs_main() {
+        for s in [
+            "u:hunter2@host/?next=http//x",
+            "u:hunter2@host?n=https//x",
+            "u:hunter2@host/,http//x",
+            "u:hunter2@host/?next=ab;/x",
+            "u:hunter2@host/?next=//x",
+            "u:hunter2@host/?next=http://x",
+            r#"targets = ["u:hunter2@h", "http//x" "y"]"#,
+            r#"targets = ["u:hunter2@h" "https;//x"]"#,
+            r#"targets = ["http//a:b@h", "u:hunter2@h2"]"#,
+        ] {
+            let out = redact_userinfo(s);
+            assert!(!out.contains("hunter2"), "leaked in {s:?} -> {out:?}");
+            assert!(
+                out.contains("[REDACTED]@"),
+                "missing marker in {s:?} -> {out:?}"
+            );
+        }
     }
 
     #[test]

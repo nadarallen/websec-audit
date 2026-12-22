@@ -319,6 +319,54 @@ fn mistyped_scheme_never_echoes_password() {
     }
 }
 
+#[test]
+fn redaction_no_regression_vs_main() {
+    for target in [
+        "u:hunter2@127.0.0.1:1/?next=http//x",
+        "u:hunter2@127.0.0.1:1?n=https//x",
+        "u:hunter2@127.0.0.1:1/,http//x",
+        "u:hunter2@127.0.0.1:1/?next=ab;/x",
+        "u:hunter2@127.0.0.1:1/?next=//x",
+        "u:hunter2@127.0.0.1:1/?next=http://x",
+    ] {
+        for format in ["table", "json", "sarif"] {
+            let out = cargo_bin_cmd!("websec-audit")
+                .args(["--timeout", "2", "--format", format, target])
+                .output()
+                .expect("run binary");
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(!stdout.contains("hunter2"), "{format} {target}: {stdout}");
+            assert!(
+                !stderr.contains("hunter2"),
+                "{format} stderr {target}: {stderr}"
+            );
+        }
+    }
+
+    let dir = TempDir::new().expect("tempdir");
+    for (idx, bad_toml) in [
+        "targets = [\"u:hunter2@h\", \"http//x\" \"y\"]\n",
+        "targets = [\"u:hunter2@h\" \"https;//x\"]\n",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let cfg_path = dir.path().join(format!("m2_{idx}.toml"));
+        std::fs::write(&cfg_path, bad_toml).expect("write bad toml");
+        let out = cargo_bin_cmd!("websec-audit")
+            .args(["--config", cfg_path.to_str().expect("utf8 path")])
+            .output()
+            .expect("run binary");
+        assert_eq!(out.status.code(), Some(2));
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !stderr.contains("hunter2"),
+            "config error leaked credentials for {bad_toml}: {stderr}"
+        );
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn stdout_write_failure_exits_2_without_panic() {
