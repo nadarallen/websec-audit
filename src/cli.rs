@@ -176,6 +176,7 @@ pub fn merge(cli: &Cli, cfg: Config) -> Result<Settings, ConfigError> {
 
     let mut ignore = cfg.ignore;
     ignore.extend(cli.ignore.iter().cloned());
+    config::validate_ignore(&ignore)?;
 
     let sarif_artifact = validate_and_encode_sarif_artifact(&cli.sarif_artifact)?;
 
@@ -571,5 +572,14 @@ mod tests {
         assert!(resolve_color(ColorMode::Always, false, false, true));
         assert!(!resolve_color(ColorMode::Always, true, true, false));
         assert!(!resolve_color(ColorMode::Never, false, true, false));
+    }
+
+    #[test]
+    fn bare_prefix_ignore_rejected_on_cli() {
+        for bad in ["WSA", "CORS", "WSA-TLS-", ""] {
+            let cli = parse_cli(&["websec-audit", "--ignore", bad, "example.com"]);
+            let err = merge(&cli, Config::default()).expect_err("invalid ignore must fail");
+            assert!(matches!(err, ConfigError::Invalid(_)), "{bad}: {err}");
+        }
     }
 }

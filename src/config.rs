@@ -4,8 +4,9 @@ use std::path::Path;
 
 use serde::Deserialize;
 
-use crate::model::Severity;
+use crate::model::{Severity, sanitize};
 use crate::output::Format;
+use crate::rules::{self, RULES};
 
 /// Errors returned when loading, parsing, or validating configuration and CLI options.
 #[derive(Debug, thiserror::Error)]
@@ -43,6 +44,24 @@ pub struct Config {
     pub ignore: Vec<String>,
 }
 
+/// Validates that every `ignore` entry matches a known rule ID or `WSA-<FAMILY>` prefix.
+pub(crate) fn validate_ignore(ignore: &[String]) -> Result<(), ConfigError> {
+    for raw in ignore {
+        let pat = raw.trim();
+        let valid = !pat.is_empty()
+            && RULES.iter().any(|r| {
+                r.id.eq_ignore_ascii_case(pat) || rules::family(r.id).eq_ignore_ascii_case(pat)
+            });
+        if !valid {
+            return Err(ConfigError::Invalid(format!(
+                "invalid ignore entry '{}': expected a rule ID (e.g. WSA-HSTS-001) or family prefix (e.g. WSA-CORS)",
+                sanitize(pat)
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Parses and validates TOML configuration text.
 pub fn parse(text: &str) -> Result<Config, ConfigError> {
     let cfg: Config = toml::from_str(text)?;
@@ -51,6 +70,7 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
             "timeout_secs must be greater than 0".to_string(),
         ));
     }
+    validate_ignore(&cfg.ignore)?;
     Ok(cfg)
 }
 
@@ -118,5 +138,14 @@ mod tests {
 
         let cfg_upper = parse("fail_on = \"CRITICAL\"\n").expect("uppercase severity must parse");
         assert_eq!(cfg_upper.fail_on, Some(Severity::Critical));
+    }
+
+    #[test]
+    fn bare_prefix_ignore_rejected_in_config() {
+        for bad in ["WSA", "CORS", "WSA-TLS-", ""] {
+            let toml = format!("ignore = [\"{bad}\"]\n");
+            let err = parse(&toml).expect_err("invalid ignore entry must fail");
+            assert!(matches!(err, ConfigError::Invalid(_)), "{bad}: {err}");
+        }
     }
 }

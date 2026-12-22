@@ -275,3 +275,24 @@ async fn broken_pipe_exits_with_scan_code_without_panic() {
 
     server.abort();
 }
+
+#[test]
+fn bare_prefix_ignore_exits_2() {
+    let dir = TempDir::new().expect("tempdir");
+    let cfg_path = dir.path().join("bad-ignore.toml");
+    std::fs::write(&cfg_path, "ignore = [\"WSA\"]\n").expect("write config");
+
+    cargo_bin_cmd!("websec-audit")
+        .args(["--ignore", "WSA", "https://example.com"])
+        .assert()
+        .code(2);
+
+    cargo_bin_cmd!("websec-audit")
+        .args([
+            "--config",
+            cfg_path.to_str().expect("utf8 path"),
+            "https://example.com",
+        ])
+        .assert()
+        .code(2);
+}
