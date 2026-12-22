@@ -342,13 +342,13 @@ All are `pub fn check(resp: &ResponseData) -> Vec<Finding>` unless stated otherw
   - `macos-latest` → `aarch64-apple-darwin`
   - `macos-26-intel` → `x86_64-apple-darwin` (native build)
 
-  Smoke-run `--version` and `--list-rules` on each built binary, then package `websec-audit-<tag>-<target>.tar.gz` with the binary, README and both licences, plus a `.sha256`. The `publish` job uses plain `needs: build`, runs only on `startsWith(github.ref, 'refs/tags/v')` (`workflow_dispatch` is a build-only dry run), and uses `softprops/action-gh-release` (SHA-pinned) with `prerelease: ${{ contains(github.ref_name, '-') }}`, `fail_on_unmatched_files: true`, and `generate_release_notes: true`. Workflow-level `permissions: contents: read`; `contents: write` only on `publish`; no `rust-cache` in `release.yml`. All actions in `ci.yml` and `release.yml` are SHA-pinned, and `ci.yml`'s gating `test` job runs `cargo-audit` 0.23.0.
+  Smoke-run `--version` and `--list-rules` on each built binary, then package `websec-audit-<tag>-<target>.tar.gz` with the binary, README and both licences, plus a `.sha256`. The `publish` job uses plain `needs: build`, runs only on a tag push (`github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')`; `workflow_dispatch` is a build-only dry run, even on a tag), and uses `softprops/action-gh-release` (SHA-pinned) with `prerelease: ${{ contains(github.ref_name, '-') }}`, `fail_on_unmatched_files: true`, and `generate_release_notes: true`. Workflow-level `permissions: contents: read`; `contents: write` only on `publish`; no `rust-cache` in `release.yml`. All actions in `ci.yml` and `release.yml` are SHA-pinned, and `cargo-audit` 0.23.0 runs in `release.yml`'s gating `test` job and in `ci.yml`'s `test` job.
 - **Tests:** `bash scripts/hygiene.sh` (including `macos-14` retired-runner check); `actionlint` if available.
 - **Acceptance / DoD:** the workflow files pass `actionlint` (or YAML validation + careful review); no retired runner images.
 - **Pending live checks:** `release.yml` and the updated `ci.yml` have not yet run on GitHub Actions (exercised in T9.2).
 
 ### T9.2 First release
 - **Files:** `Cargo.toml` (version), a `CHANGELOG.md` entry.
-- **Behaviour:** dry run first: push tag `v0.0.0-rc.1` (or use `workflow_dispatch`), confirm 3 tarballs plus 3 checksums are attached, download one and run `--version`, then delete the rc release and its tag. Then tag `v0.1.0`.
+- **Behaviour:** dry run first: `workflow_dispatch` builds without publishing; then push tag `v0.0.0-rc.1`, confirm 3 tarballs plus 3 checksums are attached, download one and run `--version`, then delete the rc release and its tag. Then tag `v0.1.0`.
 - **Tests:** the downloaded binary runs `--list-rules` and `--version` on each OS available to you; `shasum -a 256 -c` passes.
 - **Acceptance / DoD:** release `v0.1.0` exists with all assets; the README install section links to it; all checklist boxes above are ticked.
