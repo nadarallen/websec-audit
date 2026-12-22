@@ -109,7 +109,7 @@ websec-audit --config examples/websec-audit.toml --list-rules
 websec-audit --list-rules
 ```
 
-Credentials in target URLs (`user:password@host`) are unsupported: they are rejected as invalid targets. For valid URLs, userinfo is hidden; in any other echoed text (malformed targets, configuration errors, or error messages) containing `@` or `%40`, everything before the last `@` or `%40` in that token is hidden. Do not pass credentials on the command line or in configuration files.
+Credentials in target URLs (`user:password@host`) are unsupported: they are rejected as invalid targets. For valid URLs, userinfo is hidden; in any other echoed text (malformed targets, configuration errors, or error messages) containing `@` or `%40`, everything before the last `@` or `%40` in that token is hidden. Redaction is best effort: a password containing spaces or URL delimiters may still be shown. Do not pass credentials on the command line or in configuration files.
 
 ### Exit codes
 
