@@ -296,3 +296,13 @@ fn bare_prefix_ignore_exits_2() {
         .assert()
         .code(2);
 }
+
+#[test]
+fn invalid_sarif_artifact_exits_2() {
+    for bad in ["docs\\report.md", ".", "./", "docs/", "docs//report.md"] {
+        cargo_bin_cmd!("websec-audit")
+            .args(["--sarif-artifact", bad, "https://example.com"])
+            .assert()
+            .code(2);
+    }
+}
