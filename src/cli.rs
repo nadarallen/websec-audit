@@ -112,22 +112,32 @@ fn validate_and_encode_sarif_artifact(raw: &str) -> Result<String, ConfigError> 
         ));
     }
 
-    if raw.starts_with('/') || raw.starts_with('\\') {
+    if raw.contains('\\') {
         return Err(ConfigError::Invalid(
-            "--sarif-artifact must be a relative repository path".to_string(),
+            "--sarif-artifact must use '/' separators, not '\\'".to_string(),
         ));
     }
 
-    let first_segment = raw.split(['/', '\\']).next().unwrap_or(raw);
+    if raw.starts_with('/') || raw.ends_with('/') {
+        return Err(ConfigError::Invalid(
+            "--sarif-artifact must be a relative file path without leading or trailing '/'"
+                .to_string(),
+        ));
+    }
+
+    let first_segment = raw.split('/').next().unwrap_or(raw);
     if raw.contains("://") || first_segment.contains(':') {
         return Err(ConfigError::Invalid(
             "--sarif-artifact must not contain a URI scheme or drive prefix".to_string(),
         ));
     }
 
-    if raw.split(['/', '\\']).any(|seg| seg == "..") {
+    if raw
+        .split('/')
+        .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+    {
         return Err(ConfigError::Invalid(
-            "--sarif-artifact must not contain '..' path segments".to_string(),
+            "--sarif-artifact must not contain empty, '.', or '..' path segments".to_string(),
         ));
     }
 
@@ -526,6 +536,26 @@ mod tests {
         ]);
         let settings = merge(&cli, Config::default()).expect("spaces should be percent-encoded");
         assert_eq!(settings.sarif_artifact, "docs/security%20report.md");
+    }
+
+    #[test]
+    fn sarif_artifact_rejects_backslash_dot_empty_and_trailing_slash() {
+        for bad in [
+            "docs\\report.md",
+            ".",
+            "./",
+            "./README.md",
+            "docs/./report.md",
+            "docs/",
+            "docs//report.md",
+        ] {
+            let cli = parse_cli(&["websec-audit", "--sarif-artifact", bad, "example.com"]);
+            let err = merge(&cli, Config::default()).expect_err("invalid artifact path must fail");
+            assert!(
+                matches!(err, ConfigError::Invalid(_)),
+                "expected invalid for {bad}"
+            );
+        }
     }
 
     #[test]
