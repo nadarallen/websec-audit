@@ -48,22 +48,42 @@ fn find_scheme_sep(s: &str, from: usize) -> Option<(usize, usize)> {
     let mut i = from;
     while i < bytes.len() {
         let rem = &s[i..];
-        if rem.starts_with("://") || (rem.starts_with(":/") && !rem.starts_with("://")) {
-            let sep_len = if rem.starts_with("://") { 3 } else { 2 };
+        if rem.starts_with(":/") || rem.starts_with(";/") {
             let mut start = i;
             while start > 0 && is_scheme_char(bytes[start - 1]) {
                 start -= 1;
             }
             let scheme_len = i - start;
-            let min_len = if sep_len == 3 { 1 } else { 2 };
+            let mut sep_end = i + 1;
+            while sep_end < bytes.len() && bytes[sep_end] == b'/' {
+                sep_end += 1;
+            }
+            let slash_count = sep_end - (i + 1);
+            let min_len = if slash_count >= 2 && rem.starts_with(":/") {
+                1
+            } else {
+                2
+            };
             let valid_start = start == 0 || is_url_boundary(bytes[start - 1]);
             if valid_start && scheme_len >= min_len && bytes[start].is_ascii_alphabetic() {
-                return Some((start, i + sep_len));
+                return Some((start, sep_end));
             }
-        } else if rem.starts_with("//")
-            && (i == 0 || (is_url_boundary(bytes[i - 1]) && bytes[i - 1] != b':'))
-        {
-            return Some((i, i + 2));
+        } else if rem.starts_with("//") {
+            let mut start = i;
+            while start > 0 && is_scheme_char(bytes[start - 1]) {
+                start -= 1;
+            }
+            let prefix = &s[start..i];
+            let valid_boundary = i == 0 || (is_url_boundary(bytes[i - 1]) && bytes[i - 1] != b':');
+            let mistyped_http = (start == 0 || is_url_boundary(bytes[start - 1]))
+                && (prefix.eq_ignore_ascii_case("http") || prefix.eq_ignore_ascii_case("https"));
+            if valid_boundary || mistyped_http {
+                let mut sep_end = i + 2;
+                while sep_end < bytes.len() && bytes[sep_end] == b'/' {
+                    sep_end += 1;
+                }
+                return Some((if mistyped_http { start } else { i }, sep_end));
+            }
         }
         // Advance to next UTF-8 char boundary.
         i += s[i..].chars().next().map_or(1, char::len_utf8);
@@ -724,6 +744,30 @@ mod tests {
         assert_eq!(
             redact_userinfo("http://alice:hunter2%40host:1"),
             "http://[REDACTED]@host:1"
+        );
+        assert_eq!(
+            redact_userinfo("http//alice:hunter2@host"),
+            "http//[REDACTED]@host"
+        );
+        assert_eq!(
+            redact_userinfo("https//alice:hunter2@host/app"),
+            "https//[REDACTED]@host/app"
+        );
+        assert_eq!(
+            redact_userinfo("https;//alice:hunter2@host"),
+            "https;//[REDACTED]@host"
+        );
+        assert_eq!(
+            redact_userinfo("http:///alice:hunter2@host"),
+            "http:///[REDACTED]@host"
+        );
+        assert_eq!(
+            redact_userinfo("http:////alice:hunter2@host"),
+            "http:////[REDACTED]@host"
+        );
+        assert_eq!(
+            redact_userinfo("https://example.com/http//foo@bar"),
+            "https://example.com/http//foo@bar"
         );
     }
 

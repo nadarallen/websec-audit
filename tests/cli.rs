@@ -293,6 +293,32 @@ fn config_error_redacts_target_credentials() {
     }
 }
 
+#[test]
+fn mistyped_scheme_never_echoes_password() {
+    for target in [
+        "http//alice:hunter2@127.0.0.1:1",
+        "https;//alice:hunter2@127.0.0.1:1",
+        "http:///alice:hunter2@127.0.0.1:1",
+    ] {
+        for format in ["table", "json", "sarif"] {
+            let out = cargo_bin_cmd!("websec-audit")
+                .args(["--timeout", "2", "--format", format, target])
+                .output()
+                .expect("run binary");
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                !stdout.contains("hunter2") && !stdout.contains("alice"),
+                "{format} {target}: {stdout}"
+            );
+            assert!(
+                !stderr.contains("hunter2") && !stderr.contains("alice"),
+                "{format} stderr {target}: {stderr}"
+            );
+        }
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn stdout_write_failure_exits_2_without_panic() {

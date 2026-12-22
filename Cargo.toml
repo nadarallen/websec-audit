@@ -14,7 +14,6 @@ publish = false
 exclude = [".github", "docs", "AGENTS.md"]
 
 [dependencies]
-anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "http2"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
