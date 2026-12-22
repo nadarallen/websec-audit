@@ -172,56 +172,149 @@ fn redact_authority_tail(tail: &str) -> String {
     tail.to_string()
 }
 
+fn is_escaped(s: &str, idx: usize) -> bool {
+    let bytes = s.as_bytes();
+    let mut backslashes = 0usize;
+    let mut i = idx;
+    while i > 0 && bytes[i - 1] == b'\\' {
+        backslashes += 1;
+        i -= 1;
+    }
+    backslashes % 2 == 1
+}
+
+fn find_closing_quote(s: &str, from: usize, quote: char) -> Option<usize> {
+    let mut i = from;
+    while let Some(rel) = s[i..].find(quote) {
+        let pos = i + rel;
+        if quote == '"' && is_escaped(s, pos) {
+            i = pos + 1;
+            continue;
+        }
+        return Some(pos);
+    }
+    None
+}
+
+fn is_closing_quote_boundary(b: u8) -> bool {
+    is_url_boundary(b) || matches!(b, b']' | b')' | b'>' | b':' | b';' | b'}')
+}
+
+fn next_wrapper_quote(
+    s: &str,
+    plain_start: usize,
+    mut scan: usize,
+) -> Option<(usize, Option<usize>)> {
+    let bytes = s.as_bytes();
+    while let Some(rel_q) = s[scan..].find(['"', '\'']) {
+        let q_idx = scan + rel_q;
+        let quote = bytes[q_idx] as char;
+        if quote == '"' && is_escaped(s, q_idx) {
+            scan = q_idx + 1;
+            continue;
+        }
+        let open_ok = q_idx == plain_start
+            || is_url_boundary(bytes[q_idx - 1])
+            || (q_idx == plain_start + 1 && bytes[q_idx - 1] == b':');
+        let close = find_closing_quote(s, q_idx + 1, quote);
+        let close_ok =
+            close.is_none_or(|c| c + 1 == s.len() || is_closing_quote_boundary(bytes[c + 1]));
+        if open_ok && close_ok {
+            return Some((q_idx, close));
+        }
+        scan = q_idx + 1;
+    }
+    None
+}
+
 fn redact_quoted_or_raw(s: &str) -> String {
     if !s.contains('"') && !s.contains('\'') {
         return redact_authority_tail(s);
     }
 
     let mut out = String::with_capacity(s.len());
-    let mut i = 0;
-    while i < s.len() {
-        let Some(rel_q) = s[i..].find(['"', '\'']) else {
-            out.push_str(&s[i..]);
-            break;
-        };
-        let q_idx = i + rel_q;
+    let mut plain_start = 0;
+    let mut scan = 0;
+    while let Some((q_idx, close)) = next_wrapper_quote(s, plain_start, scan) {
         let quote = s.as_bytes()[q_idx] as char;
-        out.push_str(&s[i..=q_idx]);
-        let after_q = q_idx + 1;
-        if let Some(rel_close) = s[after_q..].find(quote) {
-            let inner = &s[after_q..after_q + rel_close];
-            out.push_str(&redact_authority_tail(inner));
+        out.push_str(&redact_authority_tail(&s[plain_start..q_idx]));
+        out.push(quote);
+        if let Some(c) = close {
+            out.push_str(&redact_authority_tail(&s[q_idx + 1..c]));
             out.push(quote);
-            i = after_q + rel_close + 1;
+            plain_start = c + 1;
+            scan = c + 1;
         } else {
-            out.push_str(&redact_authority_tail(&s[after_q..]));
+            out.push_str(&redact_authority_tail(&s[q_idx + 1..]));
+            plain_start = s.len();
             break;
         }
     }
+    if plain_start < s.len() {
+        out.push_str(&redact_authority_tail(&s[plain_start..]));
+    }
     out
+}
+
+fn should_skip_mistyped_sep(line: &str, cursor: usize, sep_start: usize, sep_end: usize) -> bool {
+    let sep = &line[sep_start..sep_end];
+    if sep.contains(":/") || sep.starts_with("//") {
+        return false;
+    }
+
+    let prefix = &line[cursor..sep_start];
+    let mut plain_start = 0;
+    let mut in_quote = None;
+    while let Some((q_idx, close)) = next_wrapper_quote(prefix, plain_start, plain_start) {
+        if let Some(c) = close {
+            plain_start = c + 1;
+        } else {
+            in_quote = Some(prefix.as_bytes()[q_idx] as char);
+            plain_start = q_idx + 1;
+            break;
+        }
+    }
+
+    let active = &prefix[plain_start..];
+    if find_first_at_or_pct40(active).is_some() {
+        return false;
+    }
+    let delim_pos = active.find(['/', '?', '#']).unwrap_or(active.len());
+    if !has_non_port_colon(&active[..delim_pos]) {
+        return false;
+    }
+
+    let tail_bound = in_quote
+        .and_then(|q| find_closing_quote(line, sep_end, q))
+        .unwrap_or(line.len());
+    find_first_at_or_pct40(&line[sep_end..tail_bound]).is_some()
 }
 
 fn redact_line(line: &str) -> String {
     let mut out = String::with_capacity(line.len());
     let mut cursor = 0;
+    let mut search_from = 0;
 
-    while let Some((sep_start, sep_end)) = find_scheme_sep(line, cursor) {
+    while let Some((sep_start, sep_end)) = find_scheme_sep(line, search_from) {
+        if should_skip_mistyped_sep(line, cursor, sep_start, sep_end) {
+            search_from = sep_end;
+            continue;
+        }
         out.push_str(&redact_quoted_or_raw(&line[cursor..sep_start]));
         out.push_str(&line[sep_start..sep_end]);
         let quote = (sep_start > 0)
             .then(|| line.as_bytes()[sep_start - 1])
             .filter(|&b| matches!(b, b'"' | b'\''))
             .map(|b| b as char);
-        if let Some((q, q_pos)) =
-            quote.and_then(|q| line[sep_end..].find(q).map(|p| (q, sep_end + p)))
-        {
+        if let Some(q_pos) = quote.and_then(|q| find_closing_quote(line, sep_end, q)) {
             out.push_str(&redact_authority_tail(&line[sep_end..q_pos]));
-            out.push(q);
+            out.push(line.as_bytes()[q_pos] as char);
             cursor = q_pos + 1;
         } else {
             out.push_str(&redact_authority_tail(&line[sep_end..]));
             cursor = line.len();
         }
+        search_from = cursor;
     }
 
     if cursor < line.len() {
@@ -788,6 +881,15 @@ mod tests {
             r#"targets = ["u:hunter2@h", "http//x" "y"]"#,
             r#"targets = ["u:hunter2@h" "https;//x"]"#,
             r#"targets = ["http//a:b@h", "u:hunter2@h2"]"#,
+            "u:hunter2,http//@host",
+            "u:hunter2=http//@host",
+            "u:hunter2 https;//x@host",
+            "u:x,hunter2;/@host",
+            "u:hunter2,ab;/@host",
+            "u:hunter2(http//x@host",
+            r#"targets = ["u:hunter2,http//@h" "y"]"#,
+            r#"u:"hunter2"@host"#,
+            r#"targets = ["u:\"hunter2\"@h" "y"]"#,
         ] {
             let out = redact_userinfo(s);
             assert!(!out.contains("hunter2"), "leaked in {s:?} -> {out:?}");

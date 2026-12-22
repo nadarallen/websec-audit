@@ -328,6 +328,13 @@ fn redaction_no_regression_vs_main() {
         "u:hunter2@127.0.0.1:1/?next=ab;/x",
         "u:hunter2@127.0.0.1:1/?next=//x",
         "u:hunter2@127.0.0.1:1/?next=http://x",
+        "u:hunter2,http//@127.0.0.1:1",
+        "u:hunter2=http//@127.0.0.1:1",
+        "u:hunter2 https;//x@127.0.0.1:1",
+        "u:x,hunter2;/@127.0.0.1:1",
+        "u:hunter2,ab;/@127.0.0.1:1",
+        "u:hunter2(http//x@127.0.0.1:1",
+        r#"u:"hunter2"@127.0.0.1:1"#,
     ] {
         for format in ["table", "json", "sarif"] {
             let out = cargo_bin_cmd!("websec-audit")
@@ -348,6 +355,8 @@ fn redaction_no_regression_vs_main() {
     for (idx, bad_toml) in [
         "targets = [\"u:hunter2@h\", \"http//x\" \"y\"]\n",
         "targets = [\"u:hunter2@h\" \"https;//x\"]\n",
+        "targets = [\"u:hunter2,http//@h\" \"y\"]\n",
+        "targets = [\"u:\\\"hunter2\\\"@h\" \"y\"]\n",
     ]
     .iter()
     .enumerate()
