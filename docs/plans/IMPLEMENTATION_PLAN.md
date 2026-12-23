@@ -24,8 +24,8 @@ This is the build handoff. Work **milestone by milestone, task by task, in order
 - [x] **M5 Network and scan orchestration**: [x] T5.1 [x] T5.2 [x] T5.3
 - [x] **M6 Output**: [x] T6.1 [x] T6.2 [x] T6.3
 - [x] **M7 CLI and config**: [x] T7.1 [x] T7.2 [x] T7.3
-- [ ] **M8 CI, lint and docs**: [ ] T8.1 [ ] T8.2 [ ] T8.3
-- [ ] **M9 Release**: [ ] T9.1 [ ] T9.2
+- [x] **M8 CI, lint and docs**: [x] T8.1 [x] T8.2 [x] T8.3
+- [ ] **M9 Release**: [x] T9.1 [ ] T9.2
 
 10 milestones (M0–M9), 29 tasks.
 
@@ -312,6 +312,8 @@ All are `pub fn check(resp: &ResponseData) -> Vec<Finding>` unless stated otherw
 
 ## M8 — CI, lint and docs
 
+> **Pending live checks:** CI on GitHub runners (Linux, macOS, MSRV) and the live SARIF upload to GitHub Code Scanning are still to be verified.
+
 ### T8.1 Hygiene and quality gates in CI
 - **Files:** `scripts/hygiene.sh`, `.github/workflows/ci.yml`.
 - **Behaviour:** `hygiene.sh` uses `git grep -nE` and exits 1 on any match of: `YOUR[-]ORG|example-org|<owner>` (LP-B1); `/home/[a-z]|/Users/[A-Za-z]|C:\\\\Users` (LP-M6); `BEGIN [A-Z ]*PRIVATE KEY` outside `tests/`; `macos-13|ubuntu-20\.04` in `.github/` (LP-M4); e-mail addresses other than `noreply@…` and `security@…`. The script excludes itself and `docs/plans/` (which quotes the patterns). CI job `hygiene` runs it. Add a `sarif-schema` job that runs the binary against a local fixture server (or a recorded `TargetReport` in a test) and validates the result against the official schema (via the `jsonschema` test from T6.3, or `check-jsonschema` in CI).
@@ -334,18 +336,19 @@ All are `pub fn check(resp: &ResponseData) -> Vec<Finding>` unless stated otherw
 ## M9 — Release (GitHub Releases only; no crates.io)
 
 ### T9.1 Release workflow
-- **Files:** `.github/workflows/release.yml`.
-- **Behaviour:** trigger on `push: tags: ["v*"]` and `workflow_dispatch`. A `test` job (`cargo test --locked`) gates `build`. Build matrix:
+- **Files:** `.github/workflows/release.yml`, `.github/workflows/ci.yml`, `scripts/hygiene.sh`.
+- **Behaviour:** trigger on `push: tags: ["v*"]` and `workflow_dispatch`. A `test` job (`cargo test --locked`, plus non-prerelease tag check against `Cargo.toml` version) gates `build`. Build matrix (`fail-fast: false`):
   - `ubuntu-latest` → `x86_64-unknown-linux-gnu`
   - `macos-latest` → `aarch64-apple-darwin`
-  - `macos-latest` → `x86_64-apple-darwin` (cross-compiled; add the target via `dtolnay/rust-toolchain` `targets:`)
+  - `macos-26-intel` → `x86_64-apple-darwin` (native build)
 
-  Package `websec-audit-<tag>-<target>.tar.gz` with the binary, README and both licences, plus a `.sha256`. The `publish` job runs `if: ${{ !cancelled() && needs.build.result != 'skipped' }}` and uses `softprops/action-gh-release` (current major) with `generate_release_notes: true`. `permissions: contents: write` only on publish. Optional: `aarch64-unknown-linux-gnu` via `cross`.
-- **Tests:** `bash scripts/hygiene.sh` (no retired runners); `actionlint` if available.
-- **Acceptance / DoD:** the workflow file passes `actionlint` (or a careful review); no retired runner images.
+  Smoke-run `--version` and `--list-rules` on each built binary, then package `websec-audit-<tag>-<target>.tar.gz` with the binary, README and both licences, plus a `.sha256`. The `publish` job uses plain `needs: build`, runs only on a tag push (`github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')`; `workflow_dispatch` is a build-only dry run, even on a tag), and uses `softprops/action-gh-release` (SHA-pinned) with `prerelease: ${{ contains(github.ref_name, '-') }}`, `fail_on_unmatched_files: true`, and `generate_release_notes: true`. Workflow-level `permissions: contents: read`; `contents: write` only on `publish`; no `rust-cache` in `release.yml`. All actions in `ci.yml` and `release.yml` are SHA-pinned, and `cargo-audit` 0.23.0 runs in `release.yml`'s gating `test` job and in `ci.yml`'s `test` job.
+- **Tests:** `bash scripts/hygiene.sh` (including `macos-14` retired-runner check); `actionlint` if available.
+- **Acceptance / DoD:** the workflow files pass `actionlint` (or YAML validation + careful review); no retired runner images.
+- **Pending live checks:** `release.yml` and the updated `ci.yml` have not yet run on GitHub Actions (exercised in T9.2).
 
 ### T9.2 First release
 - **Files:** `Cargo.toml` (version), a `CHANGELOG.md` entry.
-- **Behaviour:** dry run first: push tag `v0.0.0-rc.1` (or use `workflow_dispatch`), confirm 3 tarballs plus 3 checksums are attached, download one and run `--version`, then delete the rc release and its tag. Then tag `v0.1.0`.
+- **Behaviour:** dry run first: `workflow_dispatch` builds without publishing; then push tag `v0.0.0-rc.1`, confirm 3 tarballs plus 3 checksums are attached, download one and run `--version`, then delete the rc release and its tag. Then tag `v0.1.0`.
 - **Tests:** the downloaded binary runs `--list-rules` and `--version` on each OS available to you; `shasum -a 256 -c` passes.
 - **Acceptance / DoD:** release `v0.1.0` exists with all assets; the README install section links to it; all checklist boxes above are ticked.

@@ -35,40 +35,8 @@ pub fn sanitize(s: &str) -> String {
     out
 }
 
-fn is_scheme_char(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.')
-}
-
-fn is_url_boundary(b: u8) -> bool {
-    b.is_ascii_whitespace() || matches!(b, b'"' | b'\'' | b'[' | b'(' | b'<' | b'=' | b',')
-}
-
-fn find_scheme_sep(s: &str, from: usize) -> Option<(usize, usize)> {
-    let bytes = s.as_bytes();
-    let mut i = from;
-    while i < bytes.len() {
-        let rem = &s[i..];
-        if rem.starts_with("://") || (rem.starts_with(":/") && !rem.starts_with("://")) {
-            let sep_len = if rem.starts_with("://") { 3 } else { 2 };
-            let mut start = i;
-            while start > 0 && is_scheme_char(bytes[start - 1]) {
-                start -= 1;
-            }
-            let scheme_len = i - start;
-            let min_len = if sep_len == 3 { 1 } else { 2 };
-            let valid_start = start == 0 || is_url_boundary(bytes[start - 1]);
-            if valid_start && scheme_len >= min_len && bytes[start].is_ascii_alphabetic() {
-                return Some((start, i + sep_len));
-            }
-        } else if rem.starts_with("//")
-            && (i == 0 || (is_url_boundary(bytes[i - 1]) && bytes[i - 1] != b':'))
-        {
-            return Some((i, i + 2));
-        }
-        // Advance to next UTF-8 char boundary.
-        i += s[i..].chars().next().map_or(1, char::len_utf8);
-    }
-    None
+fn contains_at_or_pct40(s: &str) -> bool {
+    s.contains('@') || s.as_bytes().windows(3).any(|w| w == b"%40")
 }
 
 fn find_last_at_or_pct40(s: &str) -> Option<usize> {
@@ -84,129 +52,124 @@ fn find_last_at_or_pct40(s: &str) -> Option<usize> {
     }
 }
 
-fn find_first_at_or_pct40(s: &str) -> Option<usize> {
-    let at_end = s.find('@').map(|p| p + 1);
-    let pct_end = s
-        .as_bytes()
-        .windows(3)
-        .position(|w| w == b"%40")
-        .map(|p| p + 3);
-    match (at_end, pct_end) {
-        (Some(a), Some(b)) => Some(a.min(b)),
-        (a, b) => a.or(b),
+fn try_redact_valid_url(s: &str) -> Option<String> {
+    if s.bytes().any(|b| b.is_ascii_whitespace()) {
+        return None;
     }
+    let url = Url::parse(s).ok()?;
+    if url.cannot_be_a_base() || url.host_str().is_none_or(str::is_empty) {
+        return None;
+    }
+    let scheme_sep = s.find("://")?;
+    if !s[..scheme_sep].eq_ignore_ascii_case(url.scheme()) {
+        return None;
+    }
+    let after_sep = scheme_sep + 3;
+    let auth_start = s[after_sep..]
+        .find(|c| c != '/' && c != '\\')
+        .map_or(s.len(), |off| after_sep + off);
+    let auth_end = s[auth_start..]
+        .find(['/', '\\', '?', '#'])
+        .map_or(s.len(), |off| auth_start + off);
+    // A delimiter inside the password (`https://u:/PW@host`) ends the parsed
+    // authority early; leave such input to the conservative token rule.
+    if s[auth_start..auth_end].ends_with(':') && contains_at_or_pct40(&s[auth_end..]) {
+        return None;
+    }
+    if url.username().is_empty() && url.password().is_none() {
+        return Some(s.to_string());
+    }
+    let rel_at = s[auth_start..auth_end].rfind('@')?;
+    Some(format!(
+        "{}[REDACTED]@{}",
+        &s[..auth_start],
+        &s[auth_start + rel_at + 1..]
+    ))
 }
 
-fn has_non_port_colon(s: &str) -> bool {
-    let rest = if let Some(after_open) = s.strip_prefix('[') {
-        let Some((_, after_close)) = after_open.split_once(']') else {
-            return true;
-        };
-        if after_close.is_empty() {
-            return false;
+fn skip_leading_wrappers(s: &str, mut idx: usize) -> usize {
+    let bytes = s.as_bytes();
+    while idx < bytes.len() && matches!(bytes[idx], b'[' | b'(' | b'<' | b'"' | b'\'' | b'=' | b',')
+    {
+        if bytes[idx] == b'[' && s[idx..].starts_with("[REDACTED]@") {
+            break;
         }
-        let Some(port) = after_close.strip_prefix(':') else {
-            return true;
-        };
-        return port.is_empty()
-            || !port.bytes().all(|b| b.is_ascii_digit())
-            || port.parse::<u16>().is_err();
-    } else {
-        s
-    };
+        idx += 1;
+    }
+    idx
+}
 
-    let Some((host, port)) = rest.split_once(':') else {
+fn is_cred_prefix_token(tok: &str) -> bool {
+    let Some((left, right)) = tok.split_once(':') else {
         return false;
     };
-    host.is_empty()
-        || port.contains(':')
-        || port.is_empty()
-        || !port.bytes().all(|b| b.is_ascii_digit())
-        || port.parse::<u16>().is_err()
-}
-
-fn redact_authority_tail(tail: &str) -> String {
-    let delim_pos = tail.find(['/', '?', '#']).unwrap_or(tail.len());
-    let before_delim = &tail[..delim_pos];
-
-    let cut = if let Some(end) = find_last_at_or_pct40(before_delim) {
-        Some(end)
-    } else if has_non_port_colon(before_delim)
-        && let Some(first_end) = find_first_at_or_pct40(tail)
-    {
-        let host_end = tail[first_end..]
-            .find(['/', '?', '#'])
-            .map_or(tail.len(), |p| first_end + p);
-        find_last_at_or_pct40(&tail[..host_end])
-    } else {
-        None
-    };
-
-    if let Some(end) = cut {
-        let marker_len = if tail[..end].ends_with('@') { 1 } else { 3 };
-        if tail[..end - marker_len].ends_with("[REDACTED]") {
-            return tail.to_string();
-        }
-        return format!("[REDACTED]@{}", &tail[end..]);
+    if left.is_empty() || right.is_empty() {
+        return false;
     }
-    tail.to_string()
-}
-
-fn redact_quoted_or_raw(s: &str) -> String {
-    if !s.contains('"') && !s.contains('\'') {
-        return redact_authority_tail(s);
+    if let Some(after_slashes) = right.strip_prefix("//") {
+        // Only treat `scheme://...` as a broken credential prefix if it fails URL parsing
+        // and carries another `:` value (e.g. `http://alice:hun` with a space in the password).
+        return Url::parse(tok).is_err()
+            && after_slashes
+                .split_once(':')
+                .is_some_and(|(_, r)| !r.is_empty());
     }
-
-    let mut out = String::with_capacity(s.len());
-    let mut i = 0;
-    while i < s.len() {
-        let Some(rel_q) = s[i..].find(['"', '\'']) else {
-            out.push_str(&s[i..]);
-            break;
-        };
-        let q_idx = i + rel_q;
-        let quote = s.as_bytes()[q_idx] as char;
-        out.push_str(&s[i..=q_idx]);
-        let after_q = q_idx + 1;
-        if let Some(rel_close) = s[after_q..].find(quote) {
-            let inner = &s[after_q..after_q + rel_close];
-            out.push_str(&redact_authority_tail(inner));
-            out.push(quote);
-            i = after_q + rel_close + 1;
-        } else {
-            out.push_str(&redact_authority_tail(&s[after_q..]));
-            break;
-        }
-    }
-    out
+    true
 }
 
 fn redact_line(line: &str) -> String {
+    if !contains_at_or_pct40(line) {
+        return line.to_string();
+    }
+
+    let bytes = line.as_bytes();
     let mut out = String::with_capacity(line.len());
     let mut cursor = 0;
+    let mut i = 0;
+    let mut pending_cred_start: Option<usize> = None;
 
-    while let Some((sep_start, sep_end)) = find_scheme_sep(line, cursor) {
-        out.push_str(&line[cursor..sep_end]);
-        let quote = (sep_start > 0)
-            .then(|| line.as_bytes()[sep_start - 1])
-            .filter(|&b| matches!(b, b'"' | b'\''))
-            .map(|b| b as char);
-        let bound = quote
-            .and_then(|q| line[sep_end..].find(q).map(|p| sep_end + p))
-            .unwrap_or(line.len());
-        out.push_str(&redact_authority_tail(&line[sep_end..bound]));
-        cursor = bound;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        let tok_start = i;
+        while i < bytes.len() && !bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        let tok_end = i;
+        let tok = &line[tok_start..tok_end];
+        let trimmed_start = skip_leading_wrappers(line, tok_start);
+
+        if let Some(rel_end) = find_last_at_or_pct40(tok) {
+            let redact_from = pending_cred_start.take().unwrap_or(trimmed_start);
+            let cut = tok_start + rel_end;
+            if redact_from <= cut {
+                out.push_str(&line[cursor..redact_from]);
+                out.push_str("[REDACTED]@");
+                cursor = cut;
+            }
+        } else if pending_cred_start.is_none()
+            && is_cred_prefix_token(&line[trimmed_start..tok_end])
+        {
+            pending_cred_start = Some(trimmed_start);
+        }
     }
 
-    if cursor == 0 {
-        return redact_quoted_or_raw(line);
+    if cursor < line.len() {
+        out.push_str(&line[cursor..]);
     }
-    out.push_str(&line[cursor..]);
     out
 }
 
 /// Redacts any `userinfo@` segment in a target URL or error string so credentials are never echoed.
 pub fn redact_userinfo(s: &str) -> String {
+    if !contains_at_or_pct40(s) {
+        return s.to_string();
+    }
+    if let Some(redacted) = try_redact_valid_url(s) {
+        return redacted;
+    }
     let mut out = String::with_capacity(s.len());
     for (idx, line) in s.split('\n').enumerate() {
         if idx > 0 {
@@ -705,25 +668,126 @@ mod tests {
         );
         assert_eq!(
             redact_userinfo("http://alice:hu#nter2@host:1/"),
-            "http://[REDACTED]@host:1/"
+            "[REDACTED]@host:1/"
         );
         assert_eq!(
             redact_userinfo("http://alice:hu?nter2@host:1/"),
-            "http://[REDACTED]@host:1/"
+            "[REDACTED]@host:1/"
         );
         assert_eq!(
             redact_userinfo("http://alice:hu/nter2@host:1/"),
-            "http://[REDACTED]@host:1/"
+            "[REDACTED]@host:1/"
         );
-        assert_eq!(redact_userinfo("//alice:hunter2@host"), "//[REDACTED]@host");
+        assert_eq!(redact_userinfo("//alice:hunter2@host"), "[REDACTED]@host");
         assert_eq!(
             redact_userinfo("http:/alice:hunter2@host"),
-            "http:/[REDACTED]@host"
+            "[REDACTED]@host"
         );
         assert_eq!(redact_userinfo("alice:hun ter2@host"), "[REDACTED]@host");
         assert_eq!(
             redact_userinfo("http://alice:hunter2%40host:1"),
-            "http://[REDACTED]@host:1"
+            "[REDACTED]@host:1"
+        );
+        assert_eq!(
+            redact_userinfo("http//alice:hunter2@host"),
+            "[REDACTED]@host"
+        );
+        assert_eq!(
+            redact_userinfo("https//alice:hunter2@host/app"),
+            "[REDACTED]@host/app"
+        );
+        assert_eq!(
+            redact_userinfo("https;//alice:hunter2@host"),
+            "[REDACTED]@host"
+        );
+        assert_eq!(
+            redact_userinfo("http:///alice:hunter2@host"),
+            "http:///[REDACTED]@host"
+        );
+        assert_eq!(
+            redact_userinfo("http:////alice:hunter2@host"),
+            "http:////[REDACTED]@host"
+        );
+        assert_eq!(
+            redact_userinfo("https://example.com/http//foo@bar"),
+            "https://example.com/http//foo@bar"
+        );
+    }
+
+    #[test]
+    fn redaction_no_regression_vs_main() {
+        for s in [
+            "u:hunter2@host/?next=http//x",
+            "u:hunter2@host?n=https//x",
+            "u:hunter2@host/,http//x",
+            "u:hunter2@host/?next=ab;/x",
+            "u:hunter2@host/?next=//x",
+            "u:hunter2@host/?next=http://x",
+            r#"targets = ["u:hunter2@h", "http//x" "y"]"#,
+            r#"targets = ["u:hunter2@h" "https;//x"]"#,
+            r#"targets = ["http//a:b@h", "u:hunter2@h2"]"#,
+            "u:hunter2,http//@host",
+            "https://u:/hunter2@host",
+            "http://u:/hunter2@host",
+            "https://u:?hunter2@host",
+            "https://u:#hunter2@host",
+            "u:hunter2=http//@host",
+            "u:hunter2 https;//x@host",
+            "u:x,hunter2;/@host",
+            "u:hunter2,ab;/@host",
+            "u:hunter2(http//x@host",
+            r#"targets = ["u:hunter2,http//@h" "y"]"#,
+            r#"u:"hunter2"@host"#,
+            r#"targets = ["u:\"hunter2\"@h" "y"]"#,
+            "u:hunter2@127.0.0.1:1/?next=http//x",
+            "u:hunter2@127.0.0.1:1?n=https//x",
+            "u:hunter2@127.0.0.1:1/,http//x",
+            "u:hunter2@127.0.0.1:1/?next=ab;/x",
+            "u:hunter2@127.0.0.1:1/?next=//x",
+            "u:hunter2@127.0.0.1:1/?next=http://x",
+            "u:hunter2,http//@127.0.0.1:1",
+            "u:hunter2=http//@127.0.0.1:1",
+            "u:hunter2 https;//x@127.0.0.1:1",
+            "u:x,hunter2;/@127.0.0.1:1",
+            "u:hunter2,ab;/@127.0.0.1:1",
+            "u:hunter2(http//x@127.0.0.1:1",
+            r#"u:"hunter2"@127.0.0.1:1"#,
+            r#"u:1/"hunter2@host"#,
+            r#"a/u:"hunter2@host"#,
+            r#"u:'hunter2 "@host"#,
+            r#"u:'hunter2""@host"#,
+        ] {
+            let out = redact_userinfo(s);
+            assert!(!out.contains("hunter2"), "leaked in {s:?} -> {out:?}");
+            assert!(
+                out.contains("[REDACTED]@"),
+                "missing marker in {s:?} -> {out:?}"
+            );
+            assert_eq!(
+                redact_userinfo(&out),
+                out,
+                "redaction should be idempotent for {s:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn redaction_is_linear_on_256kb_adversarial_input() {
+        let mut s = String::from("u:p ");
+        for _ in 0..52_428 {
+            s.push_str("ab;/ ");
+        }
+        s.push_str("@h");
+        assert!(s.len() >= 256 * 1024);
+
+        let start = std::time::Instant::now();
+        let out = redact_userinfo(&s);
+        let elapsed = start.elapsed();
+
+        assert_eq!(out, "[REDACTED]@h");
+        assert!(
+            elapsed < std::time::Duration::from_secs(1),
+            "redaction took {elapsed:?}"
         );
     }
 

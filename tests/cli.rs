@@ -293,6 +293,93 @@ fn config_error_redacts_target_credentials() {
     }
 }
 
+#[test]
+fn mistyped_scheme_never_echoes_password() {
+    for target in [
+        "http//alice:hunter2@127.0.0.1:1",
+        "https;//alice:hunter2@127.0.0.1:1",
+        "http:///alice:hunter2@127.0.0.1:1",
+    ] {
+        for format in ["table", "json", "sarif"] {
+            let out = cargo_bin_cmd!("websec-audit")
+                .args(["--timeout", "2", "--format", format, target])
+                .output()
+                .expect("run binary");
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                !stdout.contains("hunter2") && !stdout.contains("alice"),
+                "{format} {target}: {stdout}"
+            );
+            assert!(
+                !stderr.contains("hunter2") && !stderr.contains("alice"),
+                "{format} stderr {target}: {stderr}"
+            );
+        }
+    }
+}
+
+#[test]
+fn redaction_no_regression_vs_main() {
+    for target in [
+        "u:hunter2@127.0.0.1:1/?next=http//x",
+        "u:hunter2@127.0.0.1:1?n=https//x",
+        "u:hunter2@127.0.0.1:1/,http//x",
+        "u:hunter2@127.0.0.1:1/?next=ab;/x",
+        "u:hunter2@127.0.0.1:1/?next=//x",
+        "u:hunter2@127.0.0.1:1/?next=http://x",
+        "u:hunter2,http//@127.0.0.1:1",
+        "u:hunter2=http//@127.0.0.1:1",
+        "u:hunter2 https;//x@127.0.0.1:1",
+        "u:x,hunter2;/@127.0.0.1:1",
+        "u:hunter2,ab;/@127.0.0.1:1",
+        "u:hunter2(http//x@127.0.0.1:1",
+        r#"u:"hunter2"@127.0.0.1:1"#,
+        r#"u:1/"hunter2@127.0.0.1:1"#,
+        r#"a/u:"hunter2@127.0.0.1:1"#,
+        r#"u:'hunter2 "@127.0.0.1:1"#,
+        r#"u:'hunter2""@127.0.0.1:1"#,
+    ] {
+        for format in ["table", "json", "sarif"] {
+            let out = cargo_bin_cmd!("websec-audit")
+                .args(["--timeout", "2", "--format", format, target])
+                .output()
+                .expect("run binary");
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(!stdout.contains("hunter2"), "{format} {target}: {stdout}");
+            assert!(
+                !stderr.contains("hunter2"),
+                "{format} stderr {target}: {stderr}"
+            );
+        }
+    }
+
+    let dir = TempDir::new().expect("tempdir");
+    for (idx, bad_toml) in [
+        "targets = [\"u:hunter2@h\", \"http//x\" \"y\"]\n",
+        "targets = [\"u:hunter2@h\" \"https;//x\"]\n",
+        "targets = [\"u:hunter2,http//@h\" \"y\"]\n",
+        "targets = [\"u:\\\"hunter2\\\"@h\" \"y\"]\n",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let cfg_path = dir.path().join(format!("m2_{idx}.toml"));
+        std::fs::write(&cfg_path, bad_toml).expect("write bad toml");
+        let out = cargo_bin_cmd!("websec-audit")
+            .args(["--config", cfg_path.to_str().expect("utf8 path")])
+            .output()
+            .expect("run binary");
+        assert_eq!(out.status.code(), Some(2));
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !stderr.contains("hunter2"),
+            "config error leaked credentials for {bad_toml}: {stderr}"
+        );
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn stdout_write_failure_exits_2_without_panic() {
@@ -399,5 +486,42 @@ fn invalid_sarif_artifact_exits_2() {
             .args(["--sarif-artifact", bad, "https://example.com"])
             .assert()
             .code(2);
+    }
+}
+
+#[test]
+fn readme_rule_ids_exist() {
+    let readme = include_str!("../README.md");
+    let bytes = readme.as_bytes();
+    let mut found = Vec::new();
+
+    for (start, _) in readme.match_indices("WSA-") {
+        let mut idx = start + 4;
+        let fam_start = idx;
+        while idx < bytes.len() && bytes[idx].is_ascii_uppercase() {
+            idx += 1;
+        }
+        if idx == fam_start || idx >= bytes.len() || bytes[idx] != b'-' {
+            continue;
+        }
+        idx += 1;
+        let num_start = idx;
+        while idx < bytes.len() && bytes[idx].is_ascii_digit() {
+            idx += 1;
+        }
+        if idx - num_start == 3 && !bytes.get(idx).is_some_and(u8::is_ascii_alphanumeric) {
+            found.push(&readme[start..idx]);
+        }
+    }
+
+    assert!(
+        !found.is_empty(),
+        "expected README.md to mention at least one rule ID"
+    );
+    for id in found {
+        assert!(
+            websec_audit::rules::by_id(id).is_some(),
+            "README.md references unknown rule ID: {id}"
+        );
     }
 }
