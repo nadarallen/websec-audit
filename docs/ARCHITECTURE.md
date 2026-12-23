@@ -123,7 +123,7 @@ pub enum ScanError {
 ```
 
 - A **TLS incompatibility is not a `ScanError`**. It is `TlsOutcome::Incompatible`, which becomes finding `WSA-TLS-006`.
-- Library code never panics on network input and never calls `unwrap()` on it. `anyhow` is only used in `cli.rs` / `main.rs`.
+- Library code never panics on network input and never calls `unwrap()` on it. Configuration and CLI errors use `ConfigError` and explicit exit codes in `cli.rs` / `main.rs`.
 - `TargetReport.error` is `Some` only when the target could not be scanned at all. Partial failures (for example the security.txt fetch timing out) are logged at debug level and skipped, not reported as errors.
 
 ### TLS contract
@@ -254,7 +254,7 @@ Field names are stable. Adding fields is non-breaking; renaming or removing one 
 | `x509-parser` | read `notBefore` / `notAfter` | pure Rust |
 | `clap` (derive) | CLI | standard |
 | `serde`, `serde_json`, `toml` | config and output | standard; SARIF built by hand (ADR 0001 option D rejected) |
-| `thiserror` (lib), `anyhow` (bin only) | errors | typed library errors, ergonomic binary |
+| `thiserror` | errors | typed library errors |
 | `time` | dates (RFC 3339 for security.txt, cert dates) | already used by x509-parser |
 | `url` | URL parsing | standard |
 | `sha2` | SARIF fingerprints | small, pure Rust |

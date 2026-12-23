@@ -1,93 +1,143 @@
 # websec-audit
 
-> **Status: architecture/planning — implementation in progress.**
-> Nothing below works yet. This repository currently holds the design and the implementation plan.
-> Every usage example is marked *planned*.
+[![CI](https://github.com/nadarallen/websec-audit/actions/workflows/ci.yml/badge.svg)](https://github.com/nadarallen/websec-audit/actions/workflows/ci.yml)
 
-`websec-audit` is a planned command-line tool, written in Rust, that audits a website's **passive** web-security posture:
-security headers, Content-Security-Policy, HSTS, CORS, cookies, the HTTP→HTTPS redirect, `security.txt` and the TLS certificate.
-It reports findings as a terminal table, JSON or **SARIF 2.1.0**, so results can show up in GitHub code scanning.
+`websec-audit` is a passive web-security posture auditor written in Rust. It checks security headers, Content-Security-Policy, HSTS, CORS, cookies, the HTTP→HTTPS redirect, `security.txt`, information-leak headers, and the TLS certificate, emitting a terminal table, JSON, or **SARIF 2.1.0** for GitHub Code Scanning.
 
-It only sends a handful of ordinary `GET` requests and one TLS handshake per target. It never fuzzes, injects payloads, crawls or brute-forces anything.
+Per target, it performs **1 TLS handshake (2 if the certificate is untrusted), typically 5–8 GETs, at most ~30 with redirects**. It never fuzzes, injects payloads, crawls, or brute-forces anything, and identifies itself with `User-Agent: websec-audit/<version> (+https://github.com/nadarallen/websec-audit)`.
 
-## The problem
+## Features
 
-Security headers and TLS settings drift. A CDN change drops `Strict-Transport-Security`, a framework upgrade adds `X-Powered-By`, a new cookie ships without `Secure`, a certificate quietly approaches expiry.
-These are cheap to check but rarely checked continuously, and hosted graders don't fit in a CI pipeline or emit machine-readable results.
-
-## Who it is for
-
-- **Developers and DevOps engineers** who want a fast posture check in CI that fails the build on regressions.
-- **Security engineers** who want a scriptable, local, single-binary baseline check before deeper manual testing.
-- **Teams using GitHub code scanning** who want posture findings alongside their other alerts.
-
-## Planned features
-
-| Area | Planned checks |
+| Area | Checks |
 |---|---|
-| HSTS | missing / invalid / duplicate directives, short `max-age`, `includeSubDomains`, preload eligibility |
-| CSP | missing or report-only policy, `'unsafe-inline'`, `'unsafe-eval'`, wildcard and scheme sources, missing `object-src` / `base-uri`; nonces, hashes and `'strict-dynamic'` respected; multiple policies combined correctly |
-| Other headers | `X-Content-Type-Options`, clickjacking (`X-Frame-Options` / `frame-ancestors`), `Referrer-Policy`, `Permissions-Policy`, COOP / COEP / CORP |
-| Cookies | `Secure`, `HttpOnly` (session-like names only, CSRF tokens exempt), `SameSite`, `__Host-` / `__Secure-` prefixes; cookie **values are never printed** |
+| HSTS | missing / invalid / duplicate directives, short `max-age`, `includeSubDomains`, preload eligibility (checked on every HTTPS hop) |
+| CSP | missing or report-only policy, `'unsafe-inline'`, `'unsafe-eval'`, wildcard and broad-scheme script sources, missing `object-src` / `base-uri`; nonces, hashes, and `'strict-dynamic'` honoured; multiple policies combined by effective permissiveness |
+| Other headers | `X-Content-Type-Options: nosniff`, clickjacking (`X-Frame-Options` / `frame-ancestors`), `Referrer-Policy`, `Permissions-Policy`, COOP / COEP / CORP |
+| Cookies | `Secure`, `HttpOnly` (escalated for session-like names; CSRF tokens exempt), `SameSite`, `__Host-` / `__Secure-` prefixes; cookie **values are never stored or printed** |
 | CORS | reflected origin, `null` origin, `*` with credentials, using a reserved `.invalid` probe origin |
-| Redirect | HTTP → HTTPS |
-| TLS | negotiated version, certificate trust, expiry relative to the certificate's own lifetime, a clear finding (not a crash) for servers without TLS 1.2+/AEAD |
-| Information leaks | versioned `Server`, `X-Powered-By`, `X-AspNet-Version` and similar |
-| security.txt | RFC 9116 presence and validity, soft-404 detection |
+| Redirect | HTTP → HTTPS redirect on the default port |
+| TLS | negotiated version (expects TLS 1.3), certificate trust, expiry relative to certificate lifetime, and `WSA-TLS-006` instead of a scan abort on servers without TLS 1.2+/AEAD |
+| Information leaks | versioned `Server`, `X-Powered-By`, `X-AspNet-Version`, `X-AspNetMvc-Version`, `X-Generator` |
+| `security.txt` | RFC 9116 presence and validity, soft-404 detection |
 
-Every finding carries a stable rule id, a severity, a detail line, a reference (OWASP / MDN / RFC) and a fix hint.
+Every finding carries a stable rule ID, severity (`info`, `low`, `medium`, `high`, `critical`), detail line, reference URL, and fix hint.
 
-Output formats: a coloured table (default), JSON and SARIF 2.1.0. Exit codes are designed for CI (see below).
+## Installation
 
-## Planned usage
-
-> These examples describe the intended interface. They do not run yet.
+Build from source (requires Rust `>= 1.88` and a C compiler for `ring`; OpenSSL is not required):
 
 ```sh
-# planned: audit one site, print a table
-websec-audit https://example.com
+cargo install --git https://github.com/nadarallen/websec-audit --locked
+```
 
-# planned: several targets; fail the CI job on any medium-or-worse finding
-websec-audit https://example.com https://api.example.com --fail-on medium
+Pre-built Linux and macOS release binaries will be attached to [GitHub Releases](https://github.com/nadarallen/websec-audit/releases) (not yet published; no crates.io publishing).
 
-# planned: SARIF for GitHub code scanning
-websec-audit https://example.com --format sarif --output websec.sarif
+## Usage
 
-# planned: JSON, ignoring one rule and one whole rule family
+Audit a site (table output, default):
+
+```sh
+websec-audit https://nadarallen.github.io
+```
+
+Example output from the built binary:
+
+```text
+Target: https://nadarallen.github.io
+Final URL: https://nadarallen.github.io/
+  HIGH      WSA-TLS-001     HTTP does not redirect to HTTPS — GET http://nadarallen.github.io/ returned HTTP 404 without redirecting to HTTPS
+  MEDIUM    WSA-HDR-002     No clickjacking protection — No CSP frame-ancestors directive or X-Frame-Options header
+  MEDIUM    WSA-HSTS-001    Strict-Transport-Security header missing — No Strict-Transport-Security header on https://nadarallen.github.io/
+  LOW       WSA-CSP-007     CSP does not set base-uri — No enforced policy sets base-uri
+  LOW       WSA-HDR-001     X-Content-Type-Options: nosniff missing — X-Content-Type-Options header is missing
+  LOW       WSA-HDR-004     Referrer-Policy missing — Referrer-Policy header is missing
+  LOW       WSA-SECTXT-001  security.txt not found — /.well-known/security.txt returned HTTP 404
+  INFO      WSA-HDR-006     Permissions-Policy missing — Permissions-Policy header is missing
+  INFO      WSA-HDR-007     Cross-Origin-Opener-Policy missing — Cross-Origin-Opener-Policy header is missing
+  INFO      WSA-HDR-008     Cross-Origin-Embedder-Policy missing — Cross-Origin-Embedder-Policy header is missing
+  INFO      WSA-HDR-009     Cross-Origin-Resource-Policy missing — Cross-Origin-Resource-Policy header is missing
+Summary: 1 high, 2 medium, 4 low, 4 info
+```
+
+JSON output excerpt (`--format json`, truncated to the first finding):
+
+```sh
+websec-audit https://nadarallen.github.io --format json
+```
+
+```json
+{
+  "tool": "websec-audit",
+  "version": "0.1.0",
+  "reports": [
+    {
+      "target": "https://nadarallen.github.io",
+      "final_url": "https://nadarallen.github.io/",
+      "findings": [
+        {
+          "rule_id": "WSA-TLS-001",
+          "severity": "high",
+          "title": "HTTP does not redirect to HTTPS",
+          "detail": "GET http://nadarallen.github.io/ returned HTTP 404 without redirecting to HTTPS",
+          "reference": "https://cheatsheetseries.owasp.org/cheatsheets/Transport_Layer_Security_Cheat_Sheet.html",
+          "fix": "Redirect all `http://` requests to `https://` with a permanent redirect status."
+        }
+      ],
+      "error": null
+    }
+  ]
+}
+```
+
+Other common commands:
+
+```sh
+# Fail the command (exit 1) on any high-or-worse finding
+websec-audit https://nadarallen.github.io --fail-on high
+
+# Ignore a specific rule and an entire rule family
 # (unknown rule IDs or family prefixes are rejected with exit code 2)
-websec-audit example.com --format json --ignore WSA-HDR-006 --ignore WSA-SECTXT
+websec-audit https://nadarallen.github.io --ignore WSA-HDR-006 --ignore WSA-SECTXT
 
-# planned: targets and settings from a TOML file
-websec-audit --config websec-audit.toml
+# Emit SARIF 2.1.0
+websec-audit https://nadarallen.github.io --format sarif
 
-# planned: list every rule with its severity and reference
+# Use a TOML configuration file (see examples/websec-audit.toml)
+websec-audit --config examples/websec-audit.toml --list-rules
+
+# List the full rule catalogue
 websec-audit --list-rules
 ```
 
-Planned exit codes:
+Credentials in target URLs (`user:password@host`) are unsupported: they are rejected as invalid targets. For valid URLs, userinfo is hidden; in any other echoed text (malformed targets, configuration errors, or error messages) containing `@` or `%40`, everything before the last `@` or `%40` in that token is hidden. Redaction is best effort: a password containing spaces or URL delimiters may still be shown. Do not pass credentials on the command line or in configuration files.
+
+### Exit codes
 
 | Code | Meaning |
 |---|---|
-| 0 | scan completed; nothing at or above `--fail-on` |
+| 0 | scan completed; no findings at or above `--fail-on` |
 | 1 | at least one finding at or above `--fail-on` |
-| 2 | usage or configuration error |
-| 3 | at least one target could not be scanned (unreachable, DNS failure, and so on) |
+| 2 | usage, configuration, or output write error |
+| 3 | at least one target could not be scanned (DNS, connect, timeout) when `--fail-on` was not triggered |
 
-## Planned installation
+### GitHub Code Scanning (SARIF)
 
-Pre-built binaries for Linux and macOS will be attached to GitHub Releases. Building from source will need a stable Rust toolchain (see `rust-version` in `Cargo.toml` once it exists) and a C compiler. OpenSSL is not needed.
+An example scheduled and manual workflow is provided at [examples/github-code-scanning.yml](examples/github-code-scanning.yml). It generates SARIF with `--format sarif --output websec.sarif --sarif-artifact README.md` and uploads it via `github/codeql-action/upload-sarif@v4`.
 
-There are no plans to publish to crates.io.
+> **Note:** End-to-end SARIF upload to GitHub Code Scanning is **not yet verified live** (local OASIS SARIF 2.1.0 schema checks are implemented; the live upload check on GitHub is pending).
 
-## Scope and limits (by design)
+## Scope and limitations
 
-- **Passive only.** No fuzzing, injection, crawling, authentication or JavaScript execution.
-- **TLS depth is shallow.** The TLS stack (rustls) only speaks TLS 1.2 and 1.3. The tool reports when a server cannot negotiate those, but it does not enumerate legacy protocol versions or cipher suites. Use a dedicated TLS scanner such as testssl.sh for that.
-- **Header-level CSP only.** Policies delivered through `<meta http-equiv>` will not be parsed; the finding text will say so.
+- **Passive only.** No fuzzing, injection, crawling, authentication, or JavaScript execution.
+- **Legacy TLS (`WSA-TLS-006`).** `rustls` only speaks TLS 1.2 and 1.3 with modern AEAD cipher suites. Servers that cannot negotiate those receive `WSA-TLS-006` (High) rather than an error, and legacy protocols or cipher suites are not enumerated. Use a dedicated TLS scanner such as `testssl.sh` for deep TLS enumeration.
+- **Header-level CSP only.** Policies delivered via `<meta http-equiv="Content-Security-Policy">` are not parsed; `WSA-CSP-001` notes that `<meta>` CSP is not checked.
+- **Trust store difference.** The TLS probe verifies certificates against bundled `webpki-roots` for deterministic results, whereas the HTTP fetcher (`reqwest`) uses the operating system trust store. A site signed by a private CA installed only in the OS trust store will still trigger `WSA-TLS-003` in the TLS probe.
+- **Per-finding severity overrides vs SARIF rule severity.** Some rules adjust finding severity based on context (for example, `WSA-HSTS-002` escalates `max-age=0` to Medium, `WSA-COOKIE-001` and `WSA-COOKIE-002` escalate session-like cookies to Medium, `WSA-TLS-005` escalates `< 7` days to Medium, and `WSA-CORS-003` lowers `null` without credentials to Info). In SARIF output, `tool.driver.rules[].defaultConfiguration.level` and `security-severity` reflect the catalogue default, while each result records its effective `level` and `properties.severity`.
+- **Crypto provider (`ring`).** `websec-audit` uses `rustls` with the `ring` crypto provider, which does not offer post-quantum key exchange (accepted until `rustls` 0.24; see [ADR 0001](docs/decisions/0001-rust-cli-architecture.md)).
 
 ## Authorised use
 
-Only scan systems you own or are allowed to test. The tool is low-impact, but scanning someone else's site may still breach their terms of service.
+Only scan systems you own or are authorised to test. The tool is low-impact, but scanning someone else's site without permission may still breach their terms of service.
 
 ## Documentation
 
