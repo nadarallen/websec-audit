@@ -27,10 +27,10 @@ Every finding carries a stable rule ID, severity (`info`, `low`, `medium`, `high
 Build from source (requires Rust `>= 1.88` and a C compiler for `ring`; OpenSSL is not required):
 
 ```sh
-cargo install --git https://github.com/nadarallen/websec-audit --locked
+cargo install --git https://github.com/nadarallen/websec-audit --tag v0.1.0 --locked
 ```
 
-Pre-built Linux and macOS release binaries will be attached to [GitHub Releases](https://github.com/nadarallen/websec-audit/releases) (not yet published; no crates.io publishing).
+Pre-built binaries for Linux (x86_64) and macOS (Intel and Apple Silicon), with SHA-256 checksums, are attached to the [v0.1.0 release](https://github.com/nadarallen/websec-audit/releases/tag/v0.1.0). The crate is not published on crates.io.
 
 ## Usage
 
