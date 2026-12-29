@@ -6,6 +6,56 @@
 
 Per target, it performs **1 TLS handshake (2 if the certificate is untrusted), typically 5–8 GETs, at most ~30 with redirects**. It never fuzzes, injects payloads, crawls, or brute-forces anything, and identifies itself with `User-Agent: websec-audit/<version> (+https://github.com/nadarallen/websec-audit)`.
 
+## Screenshots
+
+A scan in the terminal. With `--fail-on high`, the exit code is 1 because there is a high finding, so a CI job stops:
+
+![Terminal output of websec-audit with one high, two medium, four low and four info findings, and exit code 1](docs/images/scan-table.png)
+
+The same finding as SARIF, the format GitHub Code Scanning reads:
+
+![One finding of the SARIF output with its rule ID, level, message, location and fingerprint](docs/images/scan-sarif.png)
+
+## How it works
+
+A website tells every browser how it wants to be protected: through response headers, cookies, its certificate and a few well-known addresses. `websec-audit` asks for these like a normal visitor, and compares the answers with a fixed list of rules.
+
+```mermaid
+flowchart LR
+    Args["Command line<br/>or TOML file"] --> Scan["For each site"]
+    Scan --> TLS["TLS handshake:<br/>version, certificate"]
+    Scan --> Page["Page and<br/>every redirect"]
+    Scan --> HTTP["Plain http://<br/>address"]
+    Scan --> CORS["Request from a<br/>foreign origin"]
+    Scan --> Sec["security.txt"]
+    TLS --> Checks["Checks<br/>(no network)"]
+    Page --> Checks
+    HTTP --> Checks
+    CORS --> Checks
+    Sec --> Checks
+    Checks --> Filter["Ignore list,<br/>remove doubles, sort"]
+    Filter --> Out["Table, JSON<br/>or SARIF"]
+    Filter --> Exit["Exit code<br/>0 to 3"]
+```
+
+1. **Read the settings.** Options come from the command line, a TOML file, or both. Unknown rules are refused, so a typing error can't hide a check.
+2. **Test the connection.** One TLS handshake shows the version and the certificate. If the server only speaks old TLS or weak ciphers, that is reported and the scan of this site ends.
+3. **Fetch the page.** Redirects are followed one by one, and the headers of every step are kept.
+4. **Ask three more questions at the same time.** Does `http://` lead to `https://`? Does the site trust a foreign origin (CORS)? Is there a `security.txt`?
+5. **Run the checks.** Each check gets the collected answers and returns findings. Checks never use the network or the clock, so every one can be tested with fixed input.
+6. **Report.** Ignored rules and doubles are removed, the rest is sorted by severity and printed. The exit code lets CI stop on serious findings.
+
+| Part | What it does | Code |
+|---|---|---|
+| Command line and settings | Options, TOML file, exit codes | `src/cli.rs`, `src/config.rs` |
+| Scan | Order of the steps for each site | `src/scan.rs` |
+| Network | HTTP and TLS. The only code that goes online | `src/net.rs` |
+| Rules | ID, severity, reference and fix for every rule | `src/rules.rs` |
+| Checks | One file per topic: HSTS, CSP, cookies, CORS, TLS and so on | `src/checks/` |
+| Output | Table, JSON and SARIF | `src/output/` |
+
+More in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
 ## Features
 
 | Area | Checks |
